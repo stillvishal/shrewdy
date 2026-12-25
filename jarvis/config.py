@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-DEFAULT_BASE_URL = "http://localhost:9931"
+DEFAULT_BASE_URL = "http://127.0.0.1:9931"
 DEFAULT_MODEL = "Qwen3-4B-Q4_K_M"
 DEFAULT_TIMEOUT = 60.0
 DEFAULT_LLAMA_PROCESS = "llama.exe"

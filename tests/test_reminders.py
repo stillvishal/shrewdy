@@ -286,6 +286,30 @@ def test_worker_recovers_stale_claim_and_delivers(tmp_path):
     assert notifier.calls == [(NOTIFICATION_TITLE, "Recover me")]
 
 
+def test_worker_fires_timezone_aware_ist_reminder_at_utc_due_instant(tmp_path):
+    created_at = datetime(2026, 12, 25, 20, 0, tzinfo=timezone.utc)
+    due = parse_when("2026-12-26T02:18:59+05:30", now=created_at)
+    assert due == datetime(2026, 12, 25, 20, 48, 59, tzinfo=timezone.utc)
+
+    store = make_store(tmp_path, created_at)
+    reminder = store.add("Timezone aware ping", due)
+    notifier = RecordingNotifier()
+
+    one_second_before = datetime(2026, 12, 26, 2, 18, 58, tzinfo=IST)
+    worker_before = ReminderWorker(
+        store, notifier, clock=lambda: one_second_before
+    )
+    assert worker_before.run_once() == 0
+    assert notifier.calls == []
+    assert store.get(reminder.id).status == "pending"
+
+    at_due_time = datetime(2026, 12, 26, 2, 18, 59, tzinfo=IST)
+    worker_due = ReminderWorker(store, notifier, clock=lambda: at_due_time)
+    assert worker_due.run_once() == 1
+    assert notifier.calls == [(NOTIFICATION_TITLE, "Timezone aware ping")]
+    assert store.get(reminder.id).status == "fired"
+
+
 def test_reminders_persist_across_store_instances(tmp_path):
     store = make_store(tmp_path)
     created = store.add("Persisted", NOW + timedelta(minutes=5))

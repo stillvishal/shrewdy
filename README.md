@@ -1,16 +1,16 @@
 # Jarvis
 
-Local AI assistant powered by `llama-server`. Phase 1 is a text CLI with a Jarvis persona and live date/time awareness; Phase 2 adds whitelisted desktop tools with tool calling and a VRAM safety switch for games; Phase 3 adds persistent facts in SQLite and one-off reminders delivered by a standalone daemon.
+Local AI assistant powered by `llama-server`. Phase 1 is a text CLI with a Jarvis persona and live date/time awareness; Phase 2 adds whitelisted desktop tools with tool calling and a VRAM safety switch for games; Phase 3 adds persistent facts in SQLite, one-off reminders delivered by a standalone daemon, and hybrid Qwen3 thinking (off by default, `/think` for reasoning).
 
 ## Prerequisites
 
-Python 3.10+ and `llama-server` on port 9931 with tool calling enabled (`--jinja`). Always use the RTX 4050 (6 GB VRAM) flags so the model does not spill out of VRAM:
+Python 3.10+ and `llama-server` on port 9931 with tool calling enabled (`--jinja`). Always use the RTX 4050 (6 GB VRAM) flags so the model does not spill out of VRAM. On Windows, launch it through the `llama` CLI because `llama-server` is not on the PATH:
 
 ```powershell
-llama-server -m "D:\torrent\Qwen3-4B-Q4_K_M.gguf" --port 9931 --host 0.0.0.0 --jinja -ngl 99 -fa on -c 8192
+llama serve -m "D:\torrent\Qwen3-4B-Q4_K_M.gguf" --port 9931 --host 0.0.0.0 --jinja -ngl 99 -fa on -c 8192
 ```
 
-`-ngl 99` offloads all layers to the GPU, `-fa on` enables Flash Attention, and `-c 8192` caps the context size. Keep `-ngl 99 -fa on -c 8192` in every `llama-server` launch.
+`-ngl 99` offloads all layers to the GPU, `-fa on` enables Flash Attention, and `-c 8192` caps the context size. Keep `-ngl 99 -fa on -c 8192` in every launch, and do not add `--reasoning off`—Jarvis controls Qwen3 thinking per request so normal turns stay fast while `/think` turns can still reason.
 
 ## Setup
 
@@ -32,12 +32,10 @@ scripts\start-jarvis.bat
 
 The script:
 
-1. Opens `llama-server` in its own window titled `Jarvis llama-server` using `-m "D:\torrent\Qwen3-4B-Q4_K_M.gguf" --port 9931 --host 0.0.0.0 --jinja -ngl 99 -fa on -c 8192` (edit `LLAMA_MODEL` in the script if your GGUF is elsewhere).
+1. Opens `llama serve` in its own window titled `Jarvis llama-server` using `-m "D:\torrent\Qwen3-4B-Q4_K_M.gguf" --port 9931 --host 0.0.0.0 --jinja -ngl 99 -fa on -c 8192` (edit the model path in the script if your GGUF is elsewhere). It deliberately leaves out `--reasoning off` so the server supports both fast normal turns and full reasoning.
 2. Waits 8 seconds for the model to load.
 3. Runs `python -m jarvis` from the project directory.
-4. When Jarvis exits—normally or after `launch_game` exits the CLI—kills the `Jarvis llama-server` window tree with `taskkill` so all VRAM is freed for gaming.
-
-The script also sets `JARVIS_LLAMA_PROCESS=llama-server.exe` so the `launch_game` VRAM switch targets the process it started.
+4. When Jarvis exits—normally or after `launch_game` exits the CLI—runs `llama service stop` so all VRAM is freed for gaming.
 
 Reminders are handled by the separate daemon; install its startup launcher once (`python -m jarvis.daemon --install-startup`) and it keeps running independently of this script.
 
@@ -47,11 +45,19 @@ Reminders are handled by the separate daemon; install its startup launcher once 
 python -m jarvis
 ```
 
-Options: `--base-url` (default `http://localhost:9931`), `--model` (default `Qwen3-4B-Q4_K_M`), `--timeout` (default `60`). Equivalent env vars: `JARVIS_BASE_URL`, `JARVIS_MODEL`, `JARVIS_TIMEOUT`.
+Options: `--base-url` (default `http://127.0.0.1:9931`), `--model` (default `Qwen3-4B-Q4_K_M`), `--timeout` (default `60`). Equivalent env vars: `JARVIS_BASE_URL`, `JARVIS_MODEL`, `JARVIS_TIMEOUT`. Replies stream to the terminal as tokens arrive (tool-call rounds are buffered so tool execution completes reliably), and the system prompt asks for plain text without Markdown formatting.
 
-`JARVIS_LLAMA_PROCESS` sets the process killed before launching a game (default `llama.exe`; set to `llama-server.exe` if you start `llama-server` directly—the batch script does this for you).
+`JARVIS_LLAMA_PROCESS` sets the process killed before launching a game (default `llama.exe`; set it to your server's process name if different).
 
-In the CLI: `exit`/`quit` to leave, `/clear` to reset conversation history.
+### Thinking mode
+
+Normal requests send `chat_template_kwargs: {"enable_thinking": false}` so Qwen3 skips hidden reasoning tokens and common commands respond almost immediately. Reasoning is opt-in or auto-detected:
+
+- Auto-thinking: with sticky mode off and no `/think` prefix, a lightweight local heuristic (`jarvis/thinking.py`, no extra model call) enables thinking for long prompts (18+ words) or prompts containing reasoning/problem-solving terms such as `solve`, `explain`, `debug`, `why`, `how does`, `compare`, `plan`, `design`, `architecture`, `algorithm`, `complexity`, `integral`, `equation`, `step by step`, `write code`, `python`, `sql`, or `refactor`. Simple greetings and direct commands (`open ...`, `launch ...`, `remind me ...`, `list reminders`, `cancel reminder ...`, `remember ...`, `forget ...`) stay fast. Auto-enabled turns print `[auto-think]`.
+- `/think <question>` — strips the `/think ` prefix and forces `chat_template_kwargs: {"enable_thinking": true}` for just that turn. The next normal turn returns to auto/fast mode.
+- `/think` on its own — toggles sticky thinking mode on or off and prints `Thinking mode: ON` / `Thinking mode: OFF`. While on, every turn reasons until you toggle it off.
+
+In the CLI: `exit`/`quit` to leave, `/clear` to reset conversation history, and `/think` for reasoning mode.
 
 ## Persistent memory and reminders (Phase 3)
 
@@ -63,7 +69,7 @@ Facts are injected into every system prompt. Jarvis saves or forgets facts only 
 - `set_reminder(message, when)` — `when` is a local ISO time such as `2026-12-25T18:30` or a relative delay such as `+15m`, `+2h`, or `+1d`
 - `list_reminders()` and `cancel_reminder(id)`
 
-Reminders are one-off and are stored in SQLite. The reminder daemon runs independently of `llama-server` and the CLI, so toasts still fire while a game is running or the model server is stopped:
+Reminders are one-off and are stored in SQLite. The CLI also runs a background poller thread (checking every second) so a due reminder prints to the terminal with a bell/flush even while Jarvis is waiting at the `You: ` prompt. In addition, the reminder daemon runs independently of `llama-server` and the CLI, so toasts still fire while a game is running or the model server is stopped:
 
 ```sh
 python -m jarvis.daemon

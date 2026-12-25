@@ -1,20 +1,18 @@
 @echo off
-setlocal
-set "PROJECT_DIR=%~dp0.."
-set "LLAMA_TITLE=Jarvis llama-server"
-set "LLAMA_MODEL=D:\torrent\Qwen3-4B-Q4_K_M.gguf"
-set "JARVIS_LLAMA_PROCESS=llama-server.exe"
+title Jarvis
 
-pushd "%PROJECT_DIR%" || exit /b 1
+:: 1. Start llama serve in its own titled window
+start "Jarvis llama-server" llama serve -m "D:\torrent\Qwen3-4B-Q4_K_M.gguf" --port 9931 --host 0.0.0.0 --jinja -ngl 99 -fa on -c 8192
 
-start "%LLAMA_TITLE%" cmd /k "title %LLAMA_TITLE% & llama-server -m "%LLAMA_MODEL%" --port 9931 --host 0.0.0.0 --jinja -ngl 99 -fa on -c 8192"
-
+:: 2. Wait for Qwen3-4B to finish loading into VRAM
+echo Waiting for Qwen3-4B to load on RTX 4050...
 timeout /t 8 /nobreak >nul
 
+:: 3. Run Jarvis from the project directory
+cd /d "%~dp0.."
 python -m jarvis
-set "JARVIS_EXIT=%ERRORLEVEL%"
 
-taskkill /FI "WINDOWTITLE eq %LLAMA_TITLE%*" /T /F >nul 2>&1
-
-popd
-exit /b %JARVIS_EXIT%
+:: 4. Stop llama service when Jarvis exits
+echo.
+echo Stopping llama service...
+llama service stop

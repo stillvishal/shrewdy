@@ -57,6 +57,17 @@ class ConsoleNotifier:
         print(f"[{title}] {message}", file=stream, flush=True)
 
 
+class TerminalReminderNotifier:
+    """Print reminders directly to the terminal with a bell, even while input is active."""
+
+    def __init__(self, stream: TextIO | None = None) -> None:
+        self._stream = stream
+
+    def notify(self, title: str, message: str) -> None:
+        stream = self._stream if self._stream is not None else sys.stdout
+        print(f"\n\a[{title}] {message}", file=stream, flush=True)
+
+
 def default_notifier() -> Notifier:
     if _is_windows():
         return WindowsToastNotifier()

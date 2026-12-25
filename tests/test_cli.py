@@ -16,18 +16,60 @@ class FakeClient:
         self.outcomes = list(outcomes)
         self.calls = []
 
-    def complete(self, messages, *, tools=None, temperature=0.7):
+    def complete(self, messages, *, tools=None, temperature=0.7, enable_thinking=False):
         self.calls.append(
             {
                 "messages": copy.deepcopy(messages),
                 "tools": tools,
                 "temperature": temperature,
+                "enable_thinking": enable_thinking,
             }
         )
         outcome = self.outcomes.pop(0)
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
+
+
+class StreamingFakeClient(FakeClient):
+    def stream_complete(
+        self,
+        messages,
+        *,
+        tools=None,
+        temperature=0.7,
+        enable_thinking=False,
+        on_token=None,
+    ):
+        self.calls.append(
+            {
+                "messages": copy.deepcopy(messages),
+                "tools": tools,
+                "temperature": temperature,
+                "enable_thinking": enable_thinking,
+            }
+        )
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        content = outcome.get("content")
+        if isinstance(content, str) and content and on_token is not None:
+            for index, word in enumerate(content.split(" ")):
+                on_token((" " if index else "") + word)
+        return outcome
+
+
+class FakePoller:
+    def __init__(self, store=None):
+        self.store = store
+        self.started = False
+        self.stopped = False
+
+    def start(self):
+        self.started = True
+
+    def stop(self):
+        self.stopped = True
 
 
 def assistant(content):
@@ -59,6 +101,8 @@ def run_cli(client, inputs, **kwargs):
         except StopIteration as exc:
             raise EOFError from exc
 
+    if kwargs.get("services") is not None and "poller_factory" not in kwargs:
+        kwargs["poller_factory"] = lambda store: FakePoller(store)
     code = cli.run_cli(
         client,
         input_fn=fake_input,
@@ -78,6 +122,7 @@ def test_single_turn_sends_system_prompt_and_user_message():
     assert errors == []
     assert "Jarvis: At your service." in outputs
     assert len(client.calls) == 1
+    assert client.calls[0]["enable_thinking"] is False
     messages = client.calls[0]["messages"]
     assert [message["role"] for message in messages] == ["system", "user"]
     assert "Jarvis" in messages[0]["content"]
@@ -130,6 +175,130 @@ def test_clear_resets_history():
         "user",
     ]
     assert client.calls[1]["messages"][-1]["content"] == "two"
+
+
+def test_think_prefix_strips_prompt_and_enables_thinking_for_one_turn():
+    client = FakeClient([assistant("reasoned"), assistant("casual")])
+
+    code, outputs, errors = run_cli(
+        client, ["/think tell me about attention", "hello", "exit"]
+    )
+
+    assert code == 0
+    assert errors == []
+    assert len(client.calls) == 2
+    assert client.calls[0]["enable_thinking"] is True
+    assert client.calls[0]["messages"][-1]["content"] == "tell me about attention"
+    assert client.calls[1]["enable_thinking"] is False
+    assert client.calls[1]["messages"][-3]["content"] == "tell me about attention"
+    assert client.calls[1]["messages"][-1]["content"] == "hello"
+    assert "[auto-think]" not in outputs
+
+
+def test_auto_thinking_enables_complex_prompt_and_prints_indicator():
+    client = FakeClient([assistant("Attention weighs token relationships.")])
+
+    code, outputs, errors = run_cli(
+        client, ["explain how attention works", "exit"]
+    )
+
+    assert code == 0
+    assert errors == []
+    assert client.calls[0]["enable_thinking"] is True
+    assert "[auto-think]" in outputs
+    assert "Jarvis: Attention weighs token relationships." in outputs
+
+
+def test_auto_thinking_leaves_simple_command_fast():
+    client = FakeClient([assistant("Opening Chrome, sir.")])
+
+    code, outputs, errors = run_cli(client, ["open chrome", "exit"])
+
+    assert code == 0
+    assert errors == []
+    assert client.calls[0]["enable_thinking"] is False
+    assert "[auto-think]" not in outputs
+
+
+def test_streamed_tokens_are_printed_immediately_with_flush(monkeypatch):
+    print_calls = []
+
+    def fake_print(*args, **kwargs):
+        print_calls.append((args, kwargs))
+
+    monkeypatch.setattr("builtins.print", fake_print)
+    client = StreamingFakeClient([assistant("Hello world")])
+
+    code, outputs, errors = run_cli(client, ["hi", "exit"])
+
+    assert code == 0
+    assert errors == []
+    assert print_calls == [
+        (("Jarvis: ",), {"end": "", "flush": True}),
+        (("Hello",), {"end": "", "flush": True}),
+        ((" world",), {"end": "", "flush": True}),
+        (("\n",), {"end": "", "flush": True}),
+    ]
+    assert "Jarvis: Hello world" in outputs
+
+
+def test_run_cli_streams_tokens_to_injected_stream_fn():
+    client = StreamingFakeClient([assistant("Hello world")])
+    streamed = []
+
+    code, outputs, errors = run_cli(
+        client, ["hi", "exit"], stream_fn=streamed.append
+    )
+
+    assert code == 0
+    assert errors == []
+    assert streamed == ["Jarvis: ", "Hello", " world", "\n"]
+    assert "Jarvis: Hello world" in outputs
+
+
+def test_streaming_tool_round_buffers_tool_call_then_streams_final_reply(monkeypatch):
+    monkeypatch.setattr(
+        cli,
+        "execute_tool",
+        lambda name, arguments: ToolOutcome(
+            content='{"status": "launched", "app": "chrome"}',
+            ok=True,
+        ),
+    )
+    client = StreamingFakeClient(
+        [tool_call("launch_app", {"app": "chrome"}), assistant("Chrome is up, sir.")]
+    )
+    streamed = []
+
+    code, outputs, errors = run_cli(
+        client, ["open chrome", "exit"], stream_fn=streamed.append
+    )
+
+    assert code == 0
+    assert errors == []
+    assert len(client.calls) == 2
+    assert streamed == ["Jarvis: ", "Chrome", " is", " up,", " sir.", "\n"]
+    assert "Jarvis: Chrome is up, sir." in outputs
+
+
+def test_think_toggle_switches_sticky_thinking_mode():
+    client = FakeClient([assistant("on"), assistant("off")])
+
+    code, outputs, errors = run_cli(
+        client, ["/think", "first", "/think", "second", "exit"]
+    )
+
+    assert code == 0
+    assert errors == []
+    assert "Thinking mode: ON" in outputs
+    assert "Thinking mode: OFF" in outputs
+    assert "/think" in outputs[0]
+    assert "[auto-think]" not in outputs
+    assert [call["enable_thinking"] for call in client.calls] == [True, False]
+    assert [call["messages"][-1]["content"] for call in client.calls] == [
+        "first",
+        "second",
+    ]
 
 
 def test_errors_are_reported_and_session_continues():
@@ -359,6 +528,14 @@ def test_malformed_tool_call_returns_error_tool_message(monkeypatch):
     assert "Jarvis: Recovered." in outputs
 
 
+def test_help_mentions_think_mode(capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        cli.parse_args(["--help"])
+
+    assert exc_info.value.code == 0
+    assert "/think" in capsys.readouterr().out
+
+
 def test_parse_args_uses_env_defaults(monkeypatch):
     monkeypatch.setenv("JARVIS_BASE_URL", "http://127.0.0.1:9000")
     monkeypatch.setenv("JARVIS_MODEL", "env-model")
@@ -377,7 +554,7 @@ def test_parse_args_cli_flags_override_env(monkeypatch):
     args = cli.parse_args(
         [
             "--base-url",
-            "http://localhost:9931",
+            "http://127.0.0.1:19331",
             "--model",
             "flag-model",
             "--timeout",
@@ -385,7 +562,7 @@ def test_parse_args_cli_flags_override_env(monkeypatch):
         ]
     )
 
-    assert args.base_url == "http://localhost:9931"
+    assert args.base_url == "http://127.0.0.1:19331"
     assert args.model == "flag-model"
     assert args.timeout == 5.0
 
@@ -394,6 +571,7 @@ def test_main_launches_cli(monkeypatch, capsys, tmp_path):
     db_path = tmp_path / "jarvis.db"
     monkeypatch.setenv("JARVIS_DB_PATH", str(db_path))
     monkeypatch.setattr("builtins.input", lambda _prompt: "exit")
+    monkeypatch.setattr(cli, "_default_poller", lambda store: FakePoller(store))
 
     assert cli.main(["--model", "test-model"]) == 0
     assert "Jarvis ready." in capsys.readouterr().out
@@ -470,6 +648,52 @@ def test_set_reminder_tool_call_writes_to_database_through_cli(tmp_path):
         "message": "stretch",
         "due_at": "2026-12-25T16:00:00+00:00",
     }
+
+
+def test_run_cli_starts_reminder_poller_before_waiting_for_input_and_stops_it(
+    tmp_path,
+):
+    services = make_services(tmp_path)
+    client = FakeClient([])
+    poller = FakePoller()
+    seen = []
+    inputs = iter(["exit"])
+
+    def fake_input(_prompt):
+        seen.append((poller.store, poller.started))
+        return next(inputs)
+
+    code = cli.run_cli(
+        client,
+        input_fn=fake_input,
+        output_fn=lambda _message: None,
+        error_fn=lambda _message: None,
+        services=services,
+        poller_factory=lambda store: (setattr(poller, "store", store) or poller),
+    )
+
+    assert code == 0
+    assert seen == [(services.reminders, True)]
+    assert poller.stopped is True
+
+
+def test_default_poller_wires_worker_and_terminal_notifier(monkeypatch):
+    created = {}
+    sentinel = object()
+
+    class CapturingPoller:
+        def __init__(self, worker):
+            created["worker"] = worker
+
+    monkeypatch.setattr(cli, "BackgroundReminderPoller", CapturingPoller)
+    monkeypatch.setattr(cli, "TerminalReminderNotifier", lambda: sentinel)
+    store = object()
+
+    poller = cli._default_poller(store)
+
+    assert isinstance(poller, CapturingPoller)
+    assert created["worker"]._store is store
+    assert created["worker"]._notifier is sentinel
 
 
 def test_tool_errors_for_storage_tools_are_returned_to_model(tmp_path):

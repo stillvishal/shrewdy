@@ -8,6 +8,7 @@ from jarvis import notify
 from jarvis.notify import (
     ConsoleNotifier,
     NotificationError,
+    TerminalReminderNotifier,
     WindowsToastNotifier,
     default_notifier,
 )
@@ -55,6 +56,26 @@ def test_console_notifier_writes_to_injected_stream():
     ConsoleNotifier(stream).notify("Jarvis reminder", "Stretch")
 
     assert stream.getvalue() == "[Jarvis reminder] Stretch\n"
+
+
+def test_terminal_reminder_notifier_prints_bell_and_flushes():
+    calls = []
+
+    class RecordingStream:
+        def write(self, text):
+            calls.append(("write", text))
+
+        def flush(self):
+            calls.append(("flush", None))
+
+    stream = RecordingStream()
+    TerminalReminderNotifier(stream).notify("Jarvis reminder", "Stretch")
+
+    text = "".join(value for kind, value in calls if kind == "write")
+    assert "Jarvis reminder" in text
+    assert "Stretch" in text
+    assert "\a" in text
+    assert calls[-1] == ("flush", None)
 
 
 def test_default_notifier_selects_by_platform(monkeypatch):

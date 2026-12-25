@@ -93,6 +93,16 @@ def test_build_system_prompt_injects_facts_as_reference_data():
     assert "Known facts about the user" not in build_system_prompt(now)
 
 
+def test_build_system_prompt_requests_plain_text_without_markdown():
+    prompt = build_system_prompt(datetime(2026, 12, 25, 12, 0))
+
+    assert "Respond in plain text only." in prompt
+    assert (
+        "Do not use Markdown formatting such as **bold**, *italics*, "
+        "backticks, or # headings."
+    ) in prompt
+
+
 def test_build_messages_passes_facts_into_system_prompt():
     now = datetime(2026, 12, 25, 8, 0)
 

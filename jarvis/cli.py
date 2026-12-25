@@ -10,9 +10,13 @@ from typing import Any
 
 from .client import JarvisClient, JarvisError
 from .config import get_base_url, get_db_path, get_model, get_timeout
+from .notify import TerminalReminderNotifier
+from .poller import BackgroundReminderPoller
 from .prompt import Message, build_messages
+from .reminders import ReminderWorker
 from .services import JarvisServices
 from .storage import Database
+from .thinking import should_enable_thinking
 from .tools.registry import ToolOutcome, execute_tool, tool_definitions
 
 EXIT_COMMANDS = {"exit", "quit", "/exit", "/quit"}
@@ -33,10 +37,41 @@ def _stderr(message: str) -> None:
     print(message, file=sys.stderr)
 
 
+def _print_stream_chunk(chunk: str) -> None:
+    print(chunk, end="", flush=True)
+
+
+def _complete_model(
+    client: JarvisClient,
+    messages: list[dict[str, Any]],
+    *,
+    tools: list[dict[str, Any]] | None = None,
+    enable_thinking: bool = False,
+    on_token: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    if on_token is not None:
+        stream_complete = getattr(client, "stream_complete", None)
+        if callable(stream_complete):
+            kwargs: dict[str, Any] = {
+                "enable_thinking": enable_thinking,
+                "on_token": on_token,
+            }
+            if tools is not None:
+                kwargs["tools"] = tools
+            return stream_complete(messages, **kwargs)
+    kwargs = {"enable_thinking": enable_thinking}
+    if tools is not None:
+        kwargs["tools"] = tools
+    return client.complete(messages, **kwargs)
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="jarvis",
-        description="Chat with your local Jarvis assistant.",
+        description=(
+            "Chat with your local Jarvis assistant. Use /think <question> for a "
+            "single reasoning turn, or /think alone to toggle thinking mode."
+        ),
     )
     parser.add_argument(
         "--base-url",
@@ -80,6 +115,8 @@ def run_turn(
     *,
     max_tool_rounds: int = MAX_TOOL_ROUNDS,
     services: Any = None,
+    enable_thinking: bool = False,
+    on_token: Callable[[str], None] | None = None,
 ) -> TurnResult:
     facts_store = getattr(services, "facts", None)
     facts = facts_store.prompt_lines() if facts_store is not None else []
@@ -89,7 +126,13 @@ def run_turn(
     tools = tool_definitions()
 
     for _ in range(max_tool_rounds):
-        assistant = client.complete(messages, tools=tools)
+        assistant = _complete_model(
+            client,
+            messages,
+            tools=tools,
+            enable_thinking=enable_thinking,
+            on_token=on_token,
+        )
         tool_calls = assistant.get("tool_calls")
         if not tool_calls:
             reply = assistant.get("content")
@@ -123,7 +166,12 @@ def run_turn(
             if outcome.stops_server:
                 return TurnResult(reply=GAME_SIGNOFF, offline=True)
 
-    final = client.complete(messages)
+    final = _complete_model(
+        client,
+        messages,
+        enable_thinking=enable_thinking,
+        on_token=on_token,
+    )
     reply = final.get("content")
     if not isinstance(reply, str):
         raise JarvisError(
@@ -132,56 +180,125 @@ def run_turn(
     return TurnResult(reply=reply)
 
 
+def _default_poller(store: Any) -> BackgroundReminderPoller:
+    worker = ReminderWorker(store, TerminalReminderNotifier())
+    return BackgroundReminderPoller(worker)
+
+
 def run_cli(
     client: JarvisClient,
     *,
     input_fn: Callable[[str], str] | None = None,
     output_fn: Callable[[str], None] | None = None,
     error_fn: Callable[[str], None] | None = None,
+    stream_fn: Callable[[str], None] | None = None,
     services: Any = None,
+    poller_factory: Callable[[Any], Any] | None = None,
 ) -> int:
     input_fn = input if input_fn is None else input_fn
     output_fn = print if output_fn is None else output_fn
     error_fn = _stderr if error_fn is None else error_fn
+    stream_fn = _print_stream_chunk if stream_fn is None else stream_fn
 
     history: list[Message] = []
-    output_fn("Jarvis ready. Type 'exit' to quit, '/clear' to reset the conversation.")
+    thinking_mode = False
 
-    while True:
-        try:
-            raw = input_fn("You: ")
-        except (EOFError, KeyboardInterrupt):
-            output_fn("")
-            return 0
+    poller = None
+    reminders = getattr(services, "reminders", None) if services is not None else None
+    if reminders is not None:
+        factory = poller_factory if poller_factory is not None else _default_poller
+        poller = factory(reminders)
+        poller.start()
 
-        text = raw.strip()
-        if not text:
-            continue
-
-        command = text.lower()
-        if command in EXIT_COMMANDS:
-            return 0
-        if command in CLEAR_COMMANDS:
-            history.clear()
-            output_fn("Conversation cleared.")
-            continue
-
-        try:
-            result = run_turn(client, history, text, services=services)
-        except JarvisError as exc:
-            error_fn(f"Error: {exc}")
-            continue
-
-        output_fn(f"Jarvis: {result.reply}")
-        if result.offline:
-            return 0
-
-        history.extend(
-            [
-                {"role": "user", "content": text},
-                {"role": "assistant", "content": result.reply},
-            ]
+    try:
+        output_fn(
+            "Jarvis ready. Type 'exit' to quit, '/clear' to reset the conversation, "
+            "'/think <question>' to reason once, or '/think' to toggle thinking mode."
         )
+
+        while True:
+            try:
+                raw = input_fn("You: ")
+            except (EOFError, KeyboardInterrupt):
+                output_fn("")
+                return 0
+
+            text = raw.strip()
+            if not text:
+                continue
+
+            command = text.lower()
+            if command in EXIT_COMMANDS:
+                return 0
+            if command in CLEAR_COMMANDS:
+                history.clear()
+                output_fn("Conversation cleared.")
+                continue
+            if command == "/think":
+                thinking_mode = not thinking_mode
+                output_fn(f"Thinking mode: {'ON' if thinking_mode else 'OFF'}")
+                continue
+
+            enable_thinking = thinking_mode
+            auto_thinking = False
+            user_message = text
+            if (
+                command.startswith("/think")
+                and len(text) > len("/think")
+                and text[len("/think")].isspace()
+            ):
+                user_message = text[len("/think") :].strip()
+                enable_thinking = True
+            elif not thinking_mode:
+                enable_thinking = should_enable_thinking(user_message)
+                auto_thinking = enable_thinking
+
+            if auto_thinking:
+                output_fn("[auto-think]")
+
+            printed_prefix = False
+
+            def on_token(chunk: str) -> None:
+                nonlocal printed_prefix
+                if not printed_prefix:
+                    stream_fn("Jarvis: ")
+                    printed_prefix = True
+                stream_fn(chunk)
+
+            try:
+                result = run_turn(
+                    client,
+                    history,
+                    user_message,
+                    services=services,
+                    enable_thinking=enable_thinking,
+                    on_token=on_token,
+                )
+            except JarvisError as exc:
+                if printed_prefix:
+                    stream_fn("\n")
+                error_fn(f"Error: {exc}")
+                continue
+
+            if printed_prefix:
+                stream_fn("\n")
+                if result.offline or output_fn is not print:
+                    output_fn(f"Jarvis: {result.reply}")
+            else:
+                output_fn(f"Jarvis: {result.reply}")
+            if result.offline:
+                return 0
+
+            history.extend(
+                [
+                    {"role": "user", "content": user_message},
+                    {"role": "assistant", "content": result.reply},
+                ]
+            )
+    finally:
+        stop = getattr(poller, "stop", None)
+        if callable(stop):
+            stop()
 
 
 def main(argv: Sequence[str] | None = None) -> int:

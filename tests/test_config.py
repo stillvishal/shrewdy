@@ -18,7 +18,7 @@ def clean_env(monkeypatch):
 
 
 def test_defaults():
-    assert config.get_base_url() == config.DEFAULT_BASE_URL == "http://localhost:9931"
+    assert config.get_base_url() == config.DEFAULT_BASE_URL == "http://127.0.0.1:9931"
     assert config.get_model() == config.DEFAULT_MODEL == "Qwen3-4B-Q4_K_M"
     assert config.get_timeout() == config.DEFAULT_TIMEOUT == 60.0
     assert config.get_llama_process() == config.DEFAULT_LLAMA_PROCESS == "llama.exe"
