@@ -186,6 +186,7 @@ def test_launch_app_not_found_raises_without_saving(
 ):
     monkeypatch.setattr(desktop.shutil, "which", lambda _app: None)
     monkeypatch.setattr(desktop, "_find_start_menu_shortcut", lambda _app: None)
+    monkeypatch.setattr(desktop, "_get_start_apps", lambda: [])
 
     with pytest.raises(ToolError, match="Could not find app 'ghost'"):
         desktop.launch_app("ghost")
@@ -298,6 +299,137 @@ def test_start_menu_shortcuts_discovers_user_and_all_users_lnk_files(
     assert found == sorted(
         [user_chrome, all_dota], key=lambda path: str(path).lower()
     )
+
+
+def test_launch_app_falls_back_to_get_start_apps_and_launches_via_explorer(
+    windows, cache_file, popen, monkeypatch
+):
+    start_apps = [
+        {"Name": "Windows Terminal Preview", "AppID": "Preview!App"},
+        {
+            "Name": "Windows Terminal",
+            "AppID": "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
+        },
+    ]
+    run_calls = []
+
+    def fake_run(command, *args, **kwargs):
+        run_calls.append((command, args, kwargs))
+        return SimpleNamespace(
+            returncode=0, stdout=json.dumps(start_apps), stderr=""
+        )
+
+    monkeypatch.setattr(desktop.shutil, "which", lambda _app: None)
+    monkeypatch.setattr(desktop, "_find_start_menu_shortcut", lambda _app: None)
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+
+    result = desktop.launch_app("Windows Terminal")
+
+    expected_uri = (
+        "shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"
+    )
+    assert run_calls == [
+        (
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "Get-StartApps | ConvertTo-Json",
+            ],
+            (),
+            {"capture_output": True, "text": True, "check": False, "timeout": 10},
+        )
+    ]
+    assert result == {
+        "status": "launched",
+        "app": "Windows Terminal",
+        "path": expected_uri,
+        "source": "start_apps",
+    }
+    assert popen == [(["explorer.exe", expected_uri], (), {})]
+    assert json.loads(cache_file.read_text(encoding="utf-8")) == {
+        "windows terminal": expected_uri
+    }
+
+
+def test_launch_app_cached_shell_entry_uses_explorer_without_search(
+    windows, cache_file, popen, monkeypatch
+):
+    uri = "shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"
+    cache_file.write_text(json.dumps({"terminal": uri}), encoding="utf-8")
+
+    def fail_search(*args, **kwargs):
+        raise AssertionError("cache hit should not search or run powershell")
+
+    monkeypatch.setattr(desktop.shutil, "which", fail_search)
+    monkeypatch.setattr(desktop.subprocess, "run", fail_search)
+
+    result = desktop.launch_app("Terminal")
+
+    assert result == {
+        "status": "launched",
+        "app": "Terminal",
+        "path": uri,
+        "source": "cache",
+    }
+    assert popen == [(["explorer.exe", uri], (), {})]
+
+
+def test_find_start_app_id_matches_exact_then_substring(monkeypatch):
+    apps = [
+        {"name": "App Beta", "app_id": "Beta!App"},
+        {"name": "App", "app_id": "Exact!App"},
+        {"name": "Other", "app_id": "Other!App"},
+    ]
+    monkeypatch.setattr(desktop, "_get_start_apps", lambda: apps)
+
+    assert desktop._find_start_app_id("app") == "Exact!App"
+    assert desktop._find_start_app_id("APP") == "Exact!App"
+    assert desktop._find_start_app_id("beta") == "Beta!App"
+    assert desktop._find_start_app_id("missing") is None
+
+
+def test_get_start_apps_parses_single_object_output(monkeypatch):
+    payload = json.dumps({"Name": "Solo", "AppID": "Solo!App"})
+    monkeypatch.setattr(
+        desktop.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0, stdout=payload, stderr=""
+        ),
+    )
+
+    assert desktop._get_start_apps() == [
+        {"name": "Solo", "app_id": "Solo!App"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "completed",
+    [
+        SimpleNamespace(returncode=1, stdout="", stderr="powershell failed"),
+        SimpleNamespace(returncode=0, stdout="not json", stderr=""),
+        SimpleNamespace(returncode=0, stdout="", stderr=""),
+        SimpleNamespace(returncode=0, stdout="[1, null, {}]", stderr=""),
+    ],
+)
+def test_get_start_apps_handles_bad_output(completed, monkeypatch):
+    monkeypatch.setattr(
+        desktop.subprocess,
+        "run",
+        lambda *args, **kwargs: completed,
+    )
+
+    assert desktop._get_start_apps() == []
+
+
+def test_get_start_apps_handles_missing_powershell(monkeypatch):
+    def fake_run(*args, **kwargs):
+        raise FileNotFoundError("powershell")
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+
+    assert desktop._get_start_apps() == []
 
 
 @pytest.mark.parametrize(

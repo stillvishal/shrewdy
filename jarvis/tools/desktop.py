@@ -122,14 +122,99 @@ def _find_start_menu_shortcut(app: str) -> Path | None:
     return min(candidates, key=lambda path: (len(path.stem), str(path).lower()))
 
 
-def _find_app(app: str) -> tuple[Path | None, str | None]:
+def _get_start_apps() -> list[dict[str, str]]:
+    command = [
+        "powershell",
+        "-NoProfile",
+        "-Command",
+        "Get-StartApps | ConvertTo-Json",
+    ]
+    try:
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if completed.returncode != 0:
+        return []
+    stdout = (completed.stdout or "").lstrip("\ufeff").strip()
+    if not stdout:
+        return []
+    try:
+        data = json.loads(stdout)
+    except ValueError:
+        return []
+    if isinstance(data, dict):
+        data = [data]
+    if not isinstance(data, list):
+        return []
+    apps: list[dict[str, str]] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("Name")
+        app_id = item.get("AppID")
+        if (
+            isinstance(name, str)
+            and isinstance(app_id, str)
+            and name.strip()
+            and app_id.strip()
+        ):
+            apps.append({"name": name, "app_id": app_id})
+    return apps
+
+
+def _find_start_app_id(app: str) -> str | None:
+    target = app.strip().lower()
+    if not target:
+        return None
+    entries = _get_start_apps()
+    exact = [entry for entry in entries if entry["name"].lower() == target]
+    candidates = exact or [
+        entry for entry in entries if target in entry["name"].lower()
+    ]
+    if not candidates:
+        return None
+    chosen = min(
+        candidates,
+        key=lambda entry: (
+            len(entry["name"]),
+            entry["name"].lower(),
+            entry["app_id"],
+        ),
+    )
+    return chosen["app_id"]
+
+
+def _shell_apps_folder_uri(app_id: str) -> str:
+    prefix = "shell:AppsFolder\\"
+    if app_id.lower().startswith(prefix.lower()):
+        return app_id
+    return f"{prefix}{app_id}"
+
+
+def _find_app(app: str) -> tuple[str | None, str | None]:
     executable = shutil.which(app)
     if executable:
-        return Path(executable), "path"
+        return executable, "path"
     shortcut = _find_start_menu_shortcut(app)
     if shortcut is not None:
-        return shortcut, "start_menu"
+        return str(shortcut), "start_menu"
+    app_id = _find_start_app_id(app)
+    if app_id is not None:
+        return _shell_apps_folder_uri(app_id), "start_apps"
     return None, None
+
+
+def _open_app_entry(target: str) -> None:
+    if target.lower().startswith("shell:appsfolder\\"):
+        subprocess.Popen(["explorer.exe", target])
+    else:
+        _startfile(target)
 
 
 def _normalize_alias(value: Any, kind: str, choices: Mapping[str, str]) -> str:
@@ -165,7 +250,7 @@ def launch_app(app: str) -> dict[str, Any]:
     cached = cache.get(key)
     if cached:
         try:
-            _startfile(cached)
+            _open_app_entry(cached)
         except OSError as exc:
             raise ToolError(
                 f"Could not launch cached app '{name}' at {cached}: {exc}"
@@ -177,16 +262,15 @@ def launch_app(app: str) -> dict[str, Any]:
             "source": "cache",
         }
 
-    path, source = _find_app(name)
-    if path is None:
+    resolved, source = _find_app(name)
+    if resolved is None:
         raise ToolError(
-            f"Could not find app '{name}' in PATH or Start Menu shortcuts."
+            f"Could not find app '{name}' in PATH, Start Menu shortcuts, or Get-StartApps."
         )
-    resolved = str(path)
     cache[key] = resolved
     _save_apps_cache(cache)
     try:
-        _startfile(resolved)
+        _open_app_entry(resolved)
     except OSError as exc:
         raise ToolError(
             f"Found app '{name}' at {resolved} but could not launch it: {exc}"
