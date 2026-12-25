@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from .client import JarvisClient, JarvisError
-from .config import get_base_url, get_model, get_timeout
+from .config import get_base_url, get_db_path, get_model, get_timeout
 from .prompt import Message, build_messages
+from .services import JarvisServices
+from .storage import Database
 from .tools.registry import ToolOutcome, execute_tool, tool_definitions
 
 EXIT_COMMANDS = {"exit", "quit", "/exit", "/quit"}
@@ -76,8 +79,13 @@ def run_turn(
     user_message: str,
     *,
     max_tool_rounds: int = MAX_TOOL_ROUNDS,
+    services: Any = None,
 ) -> TurnResult:
-    messages: list[dict[str, Any]] = list(build_messages(history, user_message))
+    facts_store = getattr(services, "facts", None)
+    facts = facts_store.prompt_lines() if facts_store is not None else []
+    messages: list[dict[str, Any]] = list(
+        build_messages(history, user_message, facts=facts)
+    )
     tools = tool_definitions()
 
     for _ in range(max_tool_rounds):
@@ -100,7 +108,10 @@ def run_turn(
                     ok=False,
                 )
             else:
-                outcome = execute_tool(name, arguments)
+                if services is None:
+                    outcome = execute_tool(name, arguments)
+                else:
+                    outcome = execute_tool(name, arguments, services=services)
             messages.append(
                 {
                     "role": "tool",
@@ -127,6 +138,7 @@ def run_cli(
     input_fn: Callable[[str], str] | None = None,
     output_fn: Callable[[str], None] | None = None,
     error_fn: Callable[[str], None] | None = None,
+    services: Any = None,
 ) -> int:
     input_fn = input if input_fn is None else input_fn
     output_fn = print if output_fn is None else output_fn
@@ -155,7 +167,7 @@ def run_cli(
             continue
 
         try:
-            result = run_turn(client, history, text)
+            result = run_turn(client, history, text, services=services)
         except JarvisError as exc:
             error_fn(f"Error: {exc}")
             continue
@@ -174,5 +186,15 @@ def run_cli(
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    db = Database(get_db_path())
+    try:
+        db.initialize()
+    except (OSError, sqlite3.Error, RuntimeError) as exc:
+        print(
+            f"Error: Could not open Jarvis database at {db.path}: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    services = JarvisServices.from_database(db)
     client = JarvisClient(base_url=args.base_url, model=args.model, timeout=args.timeout)
-    return run_cli(client)
+    return run_cli(client, services=services)

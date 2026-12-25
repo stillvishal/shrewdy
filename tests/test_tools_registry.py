@@ -13,6 +13,11 @@ def test_tool_definitions_expose_allowlists():
         "open_folder",
         "launch_app",
         "launch_game",
+        "remember_fact",
+        "forget_fact",
+        "set_reminder",
+        "list_reminders",
+        "cancel_reminder",
     ]
     assert all(item["type"] == "function" for item in definitions)
 
@@ -30,9 +35,33 @@ def test_tool_definitions_expose_allowlists():
         "apex",
         "dota2",
     ]
-    for definition in by_name.values():
+    for name, definition in by_name.items():
         assert definition["parameters"]["additionalProperties"] is False
-        assert definition["parameters"]["required"]
+        if name != "list_reminders":
+            assert definition["parameters"]["required"]
+
+
+def test_tool_definitions_expose_phase_three_tools():
+    by_name = {
+        item["function"]["name"]: item["function"]
+        for item in registry.tool_definitions()
+    }
+
+    remember = by_name["remember_fact"]["parameters"]
+    assert remember["required"] == ["key", "value"]
+    assert remember["properties"]["key"]["type"] == "string"
+    assert remember["properties"]["value"]["type"] == "string"
+    assert by_name["forget_fact"]["parameters"]["required"] == ["key"]
+
+    set_reminder = by_name["set_reminder"]["parameters"]
+    assert set_reminder["required"] == ["message", "when"]
+    assert set_reminder["properties"]["when"]["type"] == "string"
+
+    assert by_name["list_reminders"]["parameters"]["properties"] == {}
+    cancel = by_name["cancel_reminder"]["parameters"]
+    assert cancel["required"] == ["id"]
+    assert cancel["properties"]["id"]["type"] == "integer"
+    assert cancel["properties"]["id"]["minimum"] == 1
 
 
 def test_tool_prompt_mentions_tools_aliases_and_vram_rule():
@@ -42,6 +71,12 @@ def test_tool_prompt_mentions_tools_aliases_and_vram_rule():
         "open_folder",
         "launch_app",
         "launch_game",
+        "remember_fact",
+        "forget_fact",
+        "set_reminder",
+        "list_reminders",
+        "cancel_reminder",
+        "explicitly asks",
         "apex",
         "dota2",
         "chrome",
@@ -167,6 +202,29 @@ def test_execute_tool_converts_unexpected_exception(monkeypatch):
     assert outcome.ok is False
     assert outcome.stops_server is False
     assert "OSError: boom" in json.loads(outcome.content)["error"]
+
+
+def test_execute_tool_without_services_reports_missing_storage():
+    fact_outcome = registry.execute_tool(
+        "remember_fact", {"key": "role", "value": "engineer"}
+    )
+    reminder_outcome = registry.execute_tool(
+        "set_reminder", {"message": "stretch", "when": "+15m"}
+    )
+    list_outcome = registry.execute_tool("list_reminders", {})
+
+    assert fact_outcome.ok is False
+    assert json.loads(fact_outcome.content) == {
+        "error": "Fact storage is not available."
+    }
+    assert reminder_outcome.ok is False
+    assert json.loads(reminder_outcome.content) == {
+        "error": "Reminder storage is not available."
+    }
+    assert list_outcome.ok is False
+    assert "Reminder storage is not available." in json.loads(list_outcome.content)[
+        "error"
+    ]
 
 
 def test_execute_tool_non_string_name_is_unknown():

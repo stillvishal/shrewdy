@@ -1,10 +1,13 @@
 import copy
 import json
+from datetime import datetime, timezone
 
 import pytest
 
 import jarvis.cli as cli
 from jarvis.client import JarvisError
+from jarvis.services import JarvisServices
+from jarvis.storage import Database
 from jarvis.tools.registry import ToolOutcome
 
 
@@ -45,7 +48,7 @@ def tool_call(name, arguments, call_id="call_1"):
     }
 
 
-def run_cli(client, inputs):
+def run_cli(client, inputs, **kwargs):
     outputs = []
     errors = []
     iterator = iter(inputs)
@@ -61,6 +64,7 @@ def run_cli(client, inputs):
         input_fn=fake_input,
         output_fn=outputs.append,
         error_fn=errors.append,
+        **kwargs,
     )
     return code, outputs, errors
 
@@ -82,6 +86,11 @@ def test_single_turn_sends_system_prompt_and_user_message():
         "open_folder",
         "launch_app",
         "launch_game",
+        "remember_fact",
+        "forget_fact",
+        "set_reminder",
+        "list_reminders",
+        "cancel_reminder",
     ]
 
 
@@ -381,8 +390,106 @@ def test_parse_args_cli_flags_override_env(monkeypatch):
     assert args.timeout == 5.0
 
 
-def test_main_launches_cli(monkeypatch, capsys):
+def test_main_launches_cli(monkeypatch, capsys, tmp_path):
+    db_path = tmp_path / "jarvis.db"
+    monkeypatch.setenv("JARVIS_DB_PATH", str(db_path))
     monkeypatch.setattr("builtins.input", lambda _prompt: "exit")
 
     assert cli.main(["--model", "test-model"]) == 0
     assert "Jarvis ready." in capsys.readouterr().out
+    assert db_path.exists()
+
+
+def make_services(tmp_path):
+    db = Database(tmp_path / "jarvis.db")
+    db.initialize()
+    fixed = datetime(2026, 12, 25, 15, 0, tzinfo=timezone.utc)
+    return JarvisServices.from_database(db, clock=lambda: fixed)
+
+
+def test_remember_fact_is_visible_in_next_turn_system_prompt(tmp_path):
+    services = make_services(tmp_path)
+    client = FakeClient(
+        [
+            tool_call(
+                "remember_fact",
+                {"key": "Favorite Color", "value": "blue"},
+                call_id="remember_1",
+            ),
+            assistant("Noted, sir."),
+            assistant("Your favorite color is blue."),
+        ]
+    )
+
+    code, outputs, errors = run_cli(
+        client,
+        ["Remember that my favorite color is blue", "What is my favorite color?", "exit"],
+        services=services,
+    )
+
+    assert code == 0
+    assert errors == []
+    assert "Jarvis: Noted, sir." in outputs
+    assert "Jarvis: Your favorite color is blue." in outputs
+    assert len(client.calls) == 3
+    first_system_prompt = client.calls[0]["messages"][0]["content"]
+    second_turn_system_prompt = client.calls[2]["messages"][0]["content"]
+    assert "favorite color: blue" not in first_system_prompt
+    assert "- favorite color: blue" in second_turn_system_prompt
+    assert [fact.key for fact in services.facts.all()] == ["favorite color"]
+
+
+def test_set_reminder_tool_call_writes_to_database_through_cli(tmp_path):
+    services = make_services(tmp_path)
+    client = FakeClient(
+        [
+            tool_call(
+                "set_reminder",
+                {"message": "stretch", "when": "2026-12-25T16:00"},
+                call_id="remind_1",
+            ),
+            assistant("Reminder set for 16:00, sir."),
+        ]
+    )
+
+    code, outputs, errors = run_cli(
+        client, ["Remind me to stretch at 4pm", "exit"], services=services
+    )
+
+    assert code == 0
+    assert errors == []
+    assert "Jarvis: Reminder set for 16:00, sir." in outputs
+    pending = services.reminders.list_pending()
+    assert len(pending) == 1
+    assert pending[0].message == "stretch"
+    tool_message = client.calls[1]["messages"][-1]
+    assert tool_message["name"] == "set_reminder"
+    assert json.loads(tool_message["content"]) == {
+        "status": "scheduled",
+        "id": 1,
+        "message": "stretch",
+        "due_at": "2026-12-25T16:00:00+00:00",
+    }
+
+
+def test_tool_errors_for_storage_tools_are_returned_to_model(tmp_path):
+    services = make_services(tmp_path)
+    client = FakeClient(
+        [
+            tool_call(
+                "set_reminder",
+                {"message": "too late", "when": "2026-12-25T14:00"},
+            ),
+            assistant("That time has already passed, sir."),
+        ]
+    )
+
+    code, outputs, errors = run_cli(
+        client, ["Remind me yesterday", "exit"], services=services
+    )
+
+    assert code == 0
+    assert errors == []
+    tool_message = client.calls[1]["messages"][-1]
+    assert "future" in json.loads(tool_message["content"])["error"]
+    assert services.reminders.list_pending() == []

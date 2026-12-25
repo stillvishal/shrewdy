@@ -7,6 +7,7 @@ ENV_VARS = (
     "JARVIS_MODEL",
     "JARVIS_TIMEOUT",
     "JARVIS_LLAMA_PROCESS",
+    "JARVIS_DB_PATH",
 )
 
 
@@ -54,3 +55,46 @@ def test_llama_process_env_override_and_blank_fallback(monkeypatch):
 
     monkeypatch.setenv("JARVIS_LLAMA_PROCESS", "   ")
     assert config.get_llama_process() == config.DEFAULT_LLAMA_PROCESS
+
+
+def test_db_path_env_override(monkeypatch, tmp_path):
+    target = tmp_path / "custom" / "jarvis.db"
+    monkeypatch.setenv("JARVIS_DB_PATH", f"  {target}  ")
+
+    assert config.get_db_path() == target
+
+
+def test_db_path_windows_uses_localappdata(monkeypatch, tmp_path):
+    local_app_data = tmp_path / "LocalAppData"
+    monkeypatch.setattr(config, "_is_windows", lambda: True)
+    monkeypatch.setenv("LOCALAPPDATA", str(local_app_data))
+
+    assert config.get_db_path() == local_app_data / "Jarvis" / "jarvis.db"
+
+
+def test_db_path_windows_without_localappdata_falls_back(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "_is_windows", lambda: True)
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    assert (
+        config.get_db_path()
+        == tmp_path / "AppData" / "Local" / "Jarvis" / "jarvis.db"
+    )
+
+
+def test_db_path_non_windows_uses_xdg_data_home(monkeypatch, tmp_path):
+    xdg = tmp_path / "xdg"
+    monkeypatch.setattr(config, "_is_windows", lambda: False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(xdg))
+
+    assert config.get_db_path() == xdg / "Jarvis" / "jarvis.db"
+
+
+def test_db_path_blank_override_falls_through(monkeypatch, tmp_path):
+    xdg = tmp_path / "xdg"
+    monkeypatch.setattr(config, "_is_windows", lambda: False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(xdg))
+    monkeypatch.setenv("JARVIS_DB_PATH", "   ")
+
+    assert config.get_db_path() == xdg / "Jarvis" / "jarvis.db"
