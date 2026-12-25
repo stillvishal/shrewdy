@@ -1,3 +1,5 @@
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -56,6 +58,13 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
+@pytest.fixture
+def cache_file(tmp_path, monkeypatch):
+    path = tmp_path / "apps_cache.json"
+    monkeypatch.setattr(desktop, "_apps_cache_path", lambda: path)
+    return path
+
+
 def test_open_folder_windows_uses_startfile(home, startfile):
     result = desktop.open_folder("Downloads")
 
@@ -94,31 +103,201 @@ def test_open_folder_missing_directory_raises(tmp_path, monkeypatch, startfile):
         desktop.open_folder("Documents")
 
 
-def test_launch_app_windows_uses_cmd_start(windows, popen):
-    result = desktop.launch_app("chrome")
+def test_launch_app_uses_cache_first_without_searching(
+    windows, cache_file, startfile, monkeypatch
+):
+    cached_path = r"C:\Program Files\Chrome\chrome.exe"
+    cache_file.write_text(json.dumps({"chrome": cached_path}), encoding="utf-8")
 
-    assert result == {"status": "launched", "app": "chrome", "target": "chrome"}
-    assert popen == [(["cmd", "/c", "start", "", "chrome"], (), {})]
+    def fail_search(*args):
+        raise AssertionError("cache hit should not trigger a filesystem search")
+
+    monkeypatch.setattr(desktop.shutil, "which", fail_search)
+    monkeypatch.setattr(desktop, "_find_start_menu_shortcut", fail_search)
+
+    result = desktop.launch_app("Chrome")
+
+    assert result == {
+        "status": "launched",
+        "app": "Chrome",
+        "path": cached_path,
+        "source": "cache",
+    }
+    assert startfile == [cached_path]
+    assert json.loads(cache_file.read_text(encoding="utf-8")) == {"chrome": cached_path}
 
 
-def test_launch_app_spotify_windows_uses_protocol(windows, popen):
-    result = desktop.launch_app("Spotify")
+def test_launch_app_finds_via_which_and_saves_cache(
+    windows, cache_file, startfile, monkeypatch
+):
+    executable = r"C:\Tools\notepad.exe"
+    which_calls = []
 
-    assert result == {"status": "launched", "app": "spotify", "target": "spotify:"}
-    assert popen == [(["cmd", "/c", "start", "", "spotify:"], (), {})]
+    def fake_which(app):
+        which_calls.append(app)
+        return executable
+
+    def fail_shortcut(_app):
+        raise AssertionError("shortcut discovery should not run after which succeeds")
+
+    monkeypatch.setattr(desktop.shutil, "which", fake_which)
+    monkeypatch.setattr(desktop, "_find_start_menu_shortcut", fail_shortcut)
+
+    result = desktop.launch_app("Notepad")
+
+    assert which_calls == ["Notepad"]
+    assert result == {
+        "status": "launched",
+        "app": "Notepad",
+        "path": executable,
+        "source": "path",
+    }
+    assert startfile == [executable]
+    assert json.loads(cache_file.read_text(encoding="utf-8")) == {
+        "notepad": executable
+    }
 
 
-def test_launch_app_linux_uses_xdg_open(linux, popen):
-    desktop.launch_app("spotify")
+def test_launch_app_finds_start_menu_shortcut_and_saves_cache(
+    windows, cache_file, startfile, monkeypatch, tmp_path
+):
+    shortcut = tmp_path / "Start Menu" / "Programs" / "Spotify.lnk"
+    monkeypatch.setattr(desktop.shutil, "which", lambda _app: None)
+    monkeypatch.setattr(
+        desktop, "_find_start_menu_shortcut", lambda _app: shortcut
+    )
 
-    assert popen == [(["xdg-open", "spotify:"], (), {})]
+    result = desktop.launch_app("spotify")
+
+    assert result == {
+        "status": "launched",
+        "app": "spotify",
+        "path": str(shortcut),
+        "source": "start_menu",
+    }
+    assert startfile == [str(shortcut)]
+    assert json.loads(cache_file.read_text(encoding="utf-8")) == {
+        "spotify": str(shortcut)
+    }
 
 
-def test_launch_app_unknown_raises(popen):
-    with pytest.raises(ToolError, match="Allowed apps: chrome, spotify"):
-        desktop.launch_app("notepad")
+def test_launch_app_not_found_raises_without_saving(
+    windows, cache_file, startfile, monkeypatch
+):
+    monkeypatch.setattr(desktop.shutil, "which", lambda _app: None)
+    monkeypatch.setattr(desktop, "_find_start_menu_shortcut", lambda _app: None)
 
-    assert popen == []
+    with pytest.raises(ToolError, match="Could not find app 'ghost'"):
+        desktop.launch_app("ghost")
+
+    assert startfile == []
+    assert not cache_file.exists()
+
+
+def test_launch_app_corrupt_cache_is_ignored_and_rewritten(
+    windows, cache_file, startfile, monkeypatch
+):
+    cache_file.write_text("{not valid json", encoding="utf-8")
+    executable = r"C:\Tools\notepad.exe"
+    monkeypatch.setattr(desktop.shutil, "which", lambda _app: executable)
+
+    result = desktop.launch_app("notepad")
+
+    assert result["source"] == "path"
+    assert startfile == [executable]
+    assert json.loads(cache_file.read_text(encoding="utf-8")) == {
+        "notepad": executable
+    }
+
+
+def test_launch_app_save_preserves_existing_cache_entries(
+    windows, cache_file, startfile, monkeypatch
+):
+    cache_file.write_text(json.dumps({"vlc": r"C:\vlc.exe"}), encoding="utf-8")
+    executable = r"C:\Tools\notepad.exe"
+    monkeypatch.setattr(desktop.shutil, "which", lambda _app: executable)
+
+    desktop.launch_app("notepad")
+
+    assert json.loads(cache_file.read_text(encoding="utf-8")) == {
+        "notepad": executable,
+        "vlc": r"C:\vlc.exe",
+    }
+
+
+@pytest.mark.parametrize("value", ["", "   ", None, 3])
+def test_launch_app_invalid_value_raises(windows, cache_file, value, monkeypatch):
+    monkeypatch.setattr(
+        desktop.shutil,
+        "which",
+        lambda _app: (_ for _ in ()).throw(AssertionError("should not search")),
+    )
+
+    with pytest.raises(ToolError, match="non-empty app name"):
+        desktop.launch_app(value)
+
+    assert not cache_file.exists()
+
+
+def test_launch_app_linux_uses_xdg_open(linux, popen, cache_file):
+    result = desktop.launch_app("firefox")
+
+    assert result == {"status": "launched", "app": "firefox", "target": "firefox"}
+    assert popen == [(["xdg-open", "firefox"], (), {})]
+    assert not cache_file.exists()
+
+
+def test_find_start_menu_shortcut_prefers_exact_stem_match(monkeypatch):
+    shortcuts = [
+        Path("/sm/Google Chrome.lnk"),
+        Path("/sm/Chrome Remote Desktop.lnk"),
+        Path("/sm/Chrome.lnk"),
+    ]
+    monkeypatch.setattr(desktop, "_start_menu_shortcuts", lambda: shortcuts)
+
+    assert desktop._find_start_menu_shortcut("chrome") == Path("/sm/Chrome.lnk")
+    assert desktop._find_start_menu_shortcut("CHROME") == Path("/sm/Chrome.lnk")
+
+
+def test_find_start_menu_shortcut_falls_back_to_substring(monkeypatch):
+    shortcuts = [
+        Path("/sm/Spotify.lnk"),
+        Path("/sm/Google Chrome.lnk"),
+    ]
+    monkeypatch.setattr(desktop, "_start_menu_shortcuts", lambda: shortcuts)
+
+    assert desktop._find_start_menu_shortcut("chrome") == Path(
+        "/sm/Google Chrome.lnk"
+    )
+    assert desktop._find_start_menu_shortcut("potify") == Path("/sm/Spotify.lnk")
+    assert desktop._find_start_menu_shortcut("missing") is None
+
+
+def test_start_menu_shortcuts_discovers_user_and_all_users_lnk_files(
+    tmp_path, monkeypatch
+):
+    appdata = tmp_path / "AppData" / "Roaming"
+    programdata = tmp_path / "ProgramData"
+    user_programs = appdata / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+    all_programs = programdata / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+    user_programs.mkdir(parents=True)
+    all_programs.mkdir(parents=True)
+
+    user_chrome = user_programs / "Google Chrome.lnk"
+    all_dota = all_programs / "Dota 2.lnk"
+    ignored_txt = user_programs / "readme.txt"
+    for path in (user_chrome, all_dota, ignored_txt):
+        path.write_text("", encoding="utf-8")
+
+    monkeypatch.setenv("APPDATA", str(appdata))
+    monkeypatch.setenv("ProgramData", str(programdata))
+    monkeypatch.delenv("ALLUSERSPROFILE", raising=False)
+
+    found = desktop._start_menu_shortcuts()
+
+    assert found == sorted(
+        [user_chrome, all_dota], key=lambda path: str(path).lower()
+    )
 
 
 @pytest.mark.parametrize(

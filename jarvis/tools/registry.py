@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import desktop
-from .desktop import APP_TARGETS, FOLDER_NAMES, GAME_URIS, ToolError
+from .desktop import FOLDER_NAMES, GAME_URIS, ToolError
 
 
 @dataclass(frozen=True)
@@ -50,10 +50,21 @@ TOOL_SPECS: dict[str, ToolSpec] = {
     ),
     "launch_app": ToolSpec(
         name="launch_app",
-        description="Launch one of the whitelisted desktop apps.",
-        parameters=_alias_schema(
-            "app", APP_TARGETS, "Whitelisted app alias to launch."
+        description=(
+            "Launch any installed desktop app by name (checks the app cache, PATH, "
+            "and Windows Start Menu shortcuts)."
         ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "app": {
+                    "type": "string",
+                    "description": "App name or executable to launch, e.g. chrome or spotify.",
+                }
+            },
+            "required": ["app"],
+            "additionalProperties": False,
+        },
         handler_name="launch_app",
     ),
     "launch_game": ToolSpec(
@@ -86,16 +97,16 @@ def tool_definitions() -> list[dict[str, Any]]:
 
 def tool_prompt() -> str:
     folders = ", ".join(sorted(FOLDER_NAMES))
-    apps = ", ".join(sorted(APP_TARGETS))
     games = ", ".join(sorted(GAME_URIS))
     return (
         "Available tools:\n"
         f"- open_folder(folder): open a whitelisted folder ({folders}).\n"
-        f"- launch_app(app): launch a whitelisted app ({apps}).\n"
+        "- launch_app(app): launch any installed app by name (searches the app cache, "
+        "PATH, and Windows Start Menu shortcuts), e.g. chrome or spotify.\n"
         f"- launch_game(game): launch a game ({games}).\n"
-        "Use these tools when the user asks. Only the listed aliases are allowed. "
-        "launch_game stops llama-server first to free the GPU's 6 GB VRAM for the game; "
-        "Jarvis goes offline while the game runs."
+        "Use these tools when the user asks. open_folder and launch_game accept only "
+        "the listed aliases. launch_game stops llama-server first to free the GPU's "
+        "6 GB VRAM for the game; Jarvis goes offline while the game runs."
     )
 
 

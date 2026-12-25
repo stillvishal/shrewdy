@@ -22,10 +22,10 @@ def test_tool_definitions_expose_allowlists():
         "documents",
         "downloads",
     ]
-    assert by_name["launch_app"]["parameters"]["properties"]["app"]["enum"] == [
-        "chrome",
-        "spotify",
-    ]
+    app_parameter = by_name["launch_app"]["parameters"]["properties"]["app"]
+    assert app_parameter["type"] == "string"
+    assert "enum" not in app_parameter
+    assert "enum" not in json.dumps(by_name["launch_app"]["parameters"])
     assert by_name["launch_game"]["parameters"]["properties"]["game"]["enum"] == [
         "apex",
         "dota2",
@@ -74,10 +74,10 @@ def test_execute_tool_accepts_dict_arguments(monkeypatch):
         desktop, "launch_app", lambda app: {"status": "launched", "app": app}
     )
 
-    outcome = registry.execute_tool("launch_app", {"app": "chrome"})
+    outcome = registry.execute_tool("launch_app", {"app": "notepad"})
 
     assert outcome.ok is True
-    assert json.loads(outcome.content) == {"status": "launched", "app": "chrome"}
+    assert json.loads(outcome.content) == {"status": "launched", "app": "notepad"}
 
 
 def test_execute_launch_game_marks_stops_server(monkeypatch):

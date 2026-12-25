@@ -30,10 +30,10 @@ In the CLI: `exit`/`quit` to leave, `/clear` to reset conversation history.
 
 ## Tools (Phase 2)
 
-Only these whitelisted aliases are accepted:
+`open_folder` and `launch_game` accept only whitelisted aliases; `launch_app` accepts any installed app name:
 
 - `open_folder(folder)`: `desktop`, `documents`, `downloads`
-- `launch_app(app)`: `chrome`, `spotify`
+- `launch_app(app)`: any app name/executable, e.g. `chrome`, `spotify`. On Windows it checks the `apps_cache.json` cache (repo root, gitignored) first, then `shutil.which(app)` and Start Menu `.lnk` shortcuts (exact stem match, then substring). Found paths are saved to the cache and opened with `os.startfile`; not-found apps return an error without writing the cache.
 - `launch_game(game)`: `apex` (Steam 1172470), `dota2` (Steam 570)
 
 `launch_game` kills the configured llama process first to free VRAM, launches the game via its `steam://rungameid/...` URL, then prints a canned sign-off and exits the CLI without calling the model again. Tool calls run automatically, up to 5 tool rounds per user turn; tool errors are returned to the model as error results so it can explain them.
