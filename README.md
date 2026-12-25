@@ -4,11 +4,13 @@ Local AI assistant powered by `llama-server`. Phase 1 is a text CLI with a Jarvi
 
 ## Prerequisites
 
-Python 3.10+ and `llama-server` running on port 9931 with tool calling enabled (`--jinja`), for example:
+Python 3.10+ and `llama-server` on port 9931 with tool calling enabled (`--jinja`). Always use the RTX 4050 (6 GB VRAM) flags so the model does not spill out of VRAM:
 
 ```powershell
-llama-server -m "D:\torrent\Qwen3-4B-Q4_K_M.gguf" --port 9931 --jinja
+llama-server -m "D:\torrent\Qwen3-4B-Q4_K_M.gguf" --port 9931 --host 0.0.0.0 --jinja -ngl 99 -fa on -c 8192
 ```
+
+`-ngl 99` offloads all layers to the GPU, `-fa on` enables Flash Attention, and `-c 8192` caps the context size. Keep `-ngl 99 -fa on -c 8192` in every `llama-server` launch.
 
 ## Setup
 
@@ -20,13 +22,34 @@ Runtime dependencies are `requests`, `APScheduler>=3.10,<4`, and `win11toast` on
 
 ## Run
 
+### One-step launch on Windows
+
+From the project root, run or double-click:
+
+```bat
+scripts\start-jarvis.bat
+```
+
+The script:
+
+1. Opens `llama-server` in its own window titled `Jarvis llama-server` using `-m "D:\torrent\Qwen3-4B-Q4_K_M.gguf" --port 9931 --host 0.0.0.0 --jinja -ngl 99 -fa on -c 8192` (edit `LLAMA_MODEL` in the script if your GGUF is elsewhere).
+2. Waits 8 seconds for the model to load.
+3. Runs `python -m jarvis` from the project directory.
+4. When Jarvis exits—normally or after `launch_game` exits the CLI—kills the `Jarvis llama-server` window tree with `taskkill` so all VRAM is freed for gaming.
+
+The script also sets `JARVIS_LLAMA_PROCESS=llama-server.exe` so the `launch_game` VRAM switch targets the process it started.
+
+Reminders are handled by the separate daemon; install its startup launcher once (`python -m jarvis.daemon --install-startup`) and it keeps running independently of this script.
+
+### Manual launch
+
 ```sh
 python -m jarvis
 ```
 
 Options: `--base-url` (default `http://localhost:9931`), `--model` (default `Qwen3-4B-Q4_K_M`), `--timeout` (default `60`). Equivalent env vars: `JARVIS_BASE_URL`, `JARVIS_MODEL`, `JARVIS_TIMEOUT`.
 
-`JARVIS_LLAMA_PROCESS` sets the process killed before launching a game (default `llama.exe`; set to `llama-server.exe` if you start `llama-server` directly).
+`JARVIS_LLAMA_PROCESS` sets the process killed before launching a game (default `llama.exe`; set to `llama-server.exe` if you start `llama-server` directly—the batch script does this for you).
 
 In the CLI: `exit`/`quit` to leave, `/clear` to reset conversation history.
 
