@@ -106,3 +106,88 @@ def test_chat_rejects_unexpected_response_shapes(payload):
 
     with pytest.raises(JarvisError):
         client.chat([{"role": "user", "content": "Hello"}])
+
+
+def test_complete_sends_tools_and_returns_tool_calls():
+    tool_calls = [
+        {
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": "launch_app", "arguments": '{"app": "chrome"}'},
+        }
+    ]
+    payload = {
+        "choices": [
+            {"message": {"role": "assistant", "content": None, "tool_calls": tool_calls}}
+        ]
+    }
+    session = FakeSession(FakeResponse(payload))
+    client = JarvisClient(session=session)
+    tools = [
+        {
+            "type": "function",
+            "function": {"name": "launch_app", "parameters": {"type": "object"}},
+        }
+    ]
+    messages = [{"role": "user", "content": "open chrome"}]
+
+    message = client.complete(messages, tools=tools, temperature=0.1)
+
+    assert session.calls[0]["json"] == {
+        "model": client.model,
+        "messages": messages,
+        "temperature": 0.1,
+        "tools": tools,
+    }
+    assert message == {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": tool_calls,
+    }
+
+
+def test_complete_omits_tools_when_not_provided():
+    session = FakeSession(ok_response("hi"))
+    client = JarvisClient(session=session)
+
+    client.complete([{"role": "user", "content": "hi"}])
+
+    assert "tools" not in session.calls[0]["json"]
+
+
+@pytest.mark.parametrize("tool_calls", ["not-a-list", {"name": "launch_app"}])
+def test_complete_rejects_malformed_tool_calls_field(tool_calls):
+    payload = {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": tool_calls,
+                }
+            }
+        ]
+    }
+    client = JarvisClient(session=FakeSession(FakeResponse(payload)))
+
+    with pytest.raises(JarvisError, match="tool_calls"):
+        client.complete([{"role": "user", "content": "hi"}])
+
+
+def test_complete_passes_tool_call_items_to_caller():
+    payload = {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [None],
+                }
+            }
+        ]
+    }
+    client = JarvisClient(session=FakeSession(FakeResponse(payload)))
+
+    message = client.complete([{"role": "user", "content": "hi"}])
+
+    assert message["tool_calls"] == [None]

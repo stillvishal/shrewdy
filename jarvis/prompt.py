@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import datetime
 
+from .tools.registry import tool_prompt
+
 PERSONA = (
     "You are Jarvis, the user's sharp, witty, loyal personal assistant, "
     "running locally on their PC. Be concise, direct, and a little playful, "
@@ -16,7 +18,7 @@ Message = dict[str, str]
 def build_system_prompt(now: datetime | None = None) -> str:
     current = now if now is not None else datetime.now()
     timestamp = current.strftime("%A, %d %B %Y, %H:%M")
-    return f"{PERSONA}\n\nCurrent date and time: {timestamp}."
+    return f"{PERSONA}\n\n{tool_prompt()}\n\nCurrent date and time: {timestamp}."
 
 
 def build_messages(

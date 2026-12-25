@@ -55,3 +55,21 @@ def test_build_messages_refreshes_system_prompt_each_turn():
     second = build_messages([], "second", now=datetime(2026, 12, 25, 8, 1))
 
     assert first[0]["content"] != second[0]["content"]
+
+
+def test_build_system_prompt_lists_tools_and_vram_rule():
+    prompt = build_system_prompt(datetime(2026, 12, 25, 12, 0))
+
+    for token in (
+        "open_folder",
+        "launch_app",
+        "launch_game",
+        "downloads",
+        "chrome",
+        "spotify",
+        "apex",
+        "dota2",
+        "6 GB VRAM",
+        "stops llama-server",
+    ):
+        assert token in prompt

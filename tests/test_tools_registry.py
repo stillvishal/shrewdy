@@ -1,0 +1,176 @@
+import json
+
+import pytest
+
+from jarvis.tools import desktop, registry
+from jarvis.tools.desktop import ToolError
+
+
+def test_tool_definitions_expose_allowlists():
+    definitions = registry.tool_definitions()
+
+    assert [item["function"]["name"] for item in definitions] == [
+        "open_folder",
+        "launch_app",
+        "launch_game",
+    ]
+    assert all(item["type"] == "function" for item in definitions)
+
+    by_name = {item["function"]["name"]: item["function"] for item in definitions}
+    assert by_name["open_folder"]["parameters"]["properties"]["folder"]["enum"] == [
+        "desktop",
+        "documents",
+        "downloads",
+    ]
+    assert by_name["launch_app"]["parameters"]["properties"]["app"]["enum"] == [
+        "chrome",
+        "spotify",
+    ]
+    assert by_name["launch_game"]["parameters"]["properties"]["game"]["enum"] == [
+        "apex",
+        "dota2",
+    ]
+    for definition in by_name.values():
+        assert definition["parameters"]["additionalProperties"] is False
+        assert definition["parameters"]["required"]
+
+
+def test_tool_prompt_mentions_tools_aliases_and_vram_rule():
+    prompt = registry.tool_prompt()
+
+    for token in (
+        "open_folder",
+        "launch_app",
+        "launch_game",
+        "apex",
+        "dota2",
+        "chrome",
+        "spotify",
+        "6 GB VRAM",
+        "stops llama-server",
+    ):
+        assert token in prompt
+
+
+def test_execute_tool_parses_json_arguments_and_calls_handler(monkeypatch):
+    received = {}
+
+    def fake_open_folder(folder):
+        received["folder"] = folder
+        return {"status": "opened", "folder": folder}
+
+    monkeypatch.setattr(desktop, "open_folder", fake_open_folder)
+
+    outcome = registry.execute_tool("open_folder", '{"folder": "downloads"}')
+
+    assert outcome.ok is True
+    assert outcome.stops_server is False
+    assert received == {"folder": "downloads"}
+    assert json.loads(outcome.content) == {"status": "opened", "folder": "downloads"}
+
+
+def test_execute_tool_accepts_dict_arguments(monkeypatch):
+    monkeypatch.setattr(
+        desktop, "launch_app", lambda app: {"status": "launched", "app": app}
+    )
+
+    outcome = registry.execute_tool("launch_app", {"app": "chrome"})
+
+    assert outcome.ok is True
+    assert json.loads(outcome.content) == {"status": "launched", "app": "chrome"}
+
+
+def test_execute_launch_game_marks_stops_server(monkeypatch):
+    monkeypatch.setattr(
+        desktop,
+        "launch_game",
+        lambda game: {"status": "launched", "game": game},
+    )
+
+    outcome = registry.execute_tool("launch_game", {"game": "apex"})
+
+    assert outcome.ok is True
+    assert outcome.stops_server is True
+
+
+def test_execute_tool_unknown_tool_returns_error():
+    outcome = registry.execute_tool("format_disk", "{}")
+
+    assert outcome.ok is False
+    assert outcome.stops_server is False
+    error = json.loads(outcome.content)["error"]
+    assert "Unknown tool 'format_disk'" in error
+    assert "open_folder" in error
+
+
+@pytest.mark.parametrize(
+    ("arguments", "fragment"),
+    [
+        ("{not json", "not valid JSON"),
+        ("[1, 2]", "JSON object"),
+        (42, "JSON object"),
+        ({}, "Missing required argument"),
+        ({"folder": "downloads", "extra": 1}, "Unexpected argument"),
+    ],
+)
+def test_execute_tool_argument_errors_are_returned(arguments, fragment, monkeypatch):
+    called = []
+    monkeypatch.setattr(
+        desktop,
+        "open_folder",
+        lambda **kwargs: called.append(kwargs) or {"status": "opened"},
+    )
+
+    outcome = registry.execute_tool("open_folder", arguments)
+
+    assert outcome.ok is False
+    assert outcome.stops_server is False
+    assert fragment in json.loads(outcome.content)["error"]
+    assert called == []
+
+
+def test_execute_tool_converts_tool_error_to_error_content(monkeypatch):
+    def failing(app):
+        raise ToolError("Unknown app 'nope'. Allowed apps: chrome, spotify.")
+
+    monkeypatch.setattr(desktop, "launch_app", failing)
+
+    outcome = registry.execute_tool("launch_app", {"app": "nope"})
+
+    assert outcome.ok is False
+    assert outcome.stops_server is False
+    assert json.loads(outcome.content) == {
+        "error": "Unknown app 'nope'. Allowed apps: chrome, spotify."
+    }
+
+
+def test_execute_tool_propagates_tool_error_stops_server_flag(monkeypatch):
+    def failing(game):
+        raise ToolError("server already stopped", stops_server=True)
+
+    monkeypatch.setattr(desktop, "launch_game", failing)
+
+    outcome = registry.execute_tool("launch_game", {"game": "apex"})
+
+    assert outcome.ok is False
+    assert outcome.stops_server is True
+
+
+def test_execute_tool_converts_unexpected_exception(monkeypatch):
+    def exploding(app):
+        raise OSError("boom")
+
+    monkeypatch.setattr(desktop, "launch_app", exploding)
+
+    outcome = registry.execute_tool("launch_app", {"app": "chrome"})
+
+    assert outcome.ok is False
+    assert outcome.stops_server is False
+    assert "OSError: boom" in json.loads(outcome.content)["error"]
+
+
+def test_execute_tool_non_string_name_is_unknown():
+    outcome = registry.execute_tool(None, {})
+
+    assert outcome.ok is False
+    assert "Unknown tool" in json.loads(outcome.content)["error"]

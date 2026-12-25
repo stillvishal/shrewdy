@@ -5,6 +5,11 @@ import os
 DEFAULT_BASE_URL = "http://localhost:9931"
 DEFAULT_MODEL = "Qwen3-4B-Q4_K_M"
 DEFAULT_TIMEOUT = 60.0
+DEFAULT_LLAMA_PROCESS = "llama.exe"
+
+
+def get_llama_process() -> str:
+    return os.environ.get("JARVIS_LLAMA_PROCESS", DEFAULT_LLAMA_PROCESS).strip() or DEFAULT_LLAMA_PROCESS
 
 
 def get_base_url() -> str:

@@ -1,15 +1,29 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Any
 
 from .client import JarvisClient, JarvisError
 from .config import get_base_url, get_model, get_timeout
 from .prompt import Message, build_messages
+from .tools.registry import ToolOutcome, execute_tool, tool_definitions
 
 EXIT_COMMANDS = {"exit", "quit", "/exit", "/quit"}
 CLEAR_COMMANDS = {"/clear"}
+MAX_TOOL_ROUNDS = 5
+GAME_SIGNOFF = (
+    "Very well, sir — the GPU is all yours. Jarvis signing off; enjoy the game."
+)
+
+
+@dataclass(frozen=True)
+class TurnResult:
+    reply: str
+    offline: bool = False
 
 
 def _stderr(message: str) -> None:
@@ -38,6 +52,73 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Request timeout in seconds (default: %(default)s; env: JARVIS_TIMEOUT)",
     )
     return parser.parse_args(argv)
+
+
+def _parse_tool_call(raw_call: Any, index: int) -> tuple[str, str | None, Any]:
+    if not isinstance(raw_call, dict):
+        return f"call_{index}", None, None
+    call_id = raw_call.get("id")
+    if not isinstance(call_id, str) or not call_id:
+        call_id = f"call_{index}"
+    function = raw_call.get("function")
+    if not isinstance(function, dict):
+        return call_id, None, None
+    name = function.get("name")
+    arguments = function.get("arguments", "{}")
+    if not isinstance(name, str) or not name:
+        return call_id, None, arguments
+    return call_id, name, arguments
+
+
+def run_turn(
+    client: JarvisClient,
+    history: list[Message],
+    user_message: str,
+    *,
+    max_tool_rounds: int = MAX_TOOL_ROUNDS,
+) -> TurnResult:
+    messages: list[dict[str, Any]] = list(build_messages(history, user_message))
+    tools = tool_definitions()
+
+    for _ in range(max_tool_rounds):
+        assistant = client.complete(messages, tools=tools)
+        tool_calls = assistant.get("tool_calls")
+        if not tool_calls:
+            reply = assistant.get("content")
+            if not isinstance(reply, str):
+                raise JarvisError("llama-server returned an empty reply.")
+            return TurnResult(reply=reply)
+
+        messages.append(assistant)
+        for index, raw_call in enumerate(tool_calls):
+            call_id, name, arguments = _parse_tool_call(raw_call, index)
+            if name is None:
+                outcome = ToolOutcome(
+                    content=json.dumps(
+                        {"error": "Malformed tool call: missing function name."}
+                    ),
+                    ok=False,
+                )
+            else:
+                outcome = execute_tool(name, arguments)
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "name": name or "",
+                    "content": outcome.content,
+                }
+            )
+            if outcome.stops_server:
+                return TurnResult(reply=GAME_SIGNOFF, offline=True)
+
+    final = client.complete(messages)
+    reply = final.get("content")
+    if not isinstance(reply, str):
+        raise JarvisError(
+            f"Tool call limit reached ({max_tool_rounds} rounds); stopping this turn."
+        )
+    return TurnResult(reply=reply)
 
 
 def run_cli(
@@ -74,18 +155,21 @@ def run_cli(
             continue
 
         try:
-            reply = client.chat(build_messages(history, text))
+            result = run_turn(client, history, text)
         except JarvisError as exc:
             error_fn(f"Error: {exc}")
             continue
 
+        output_fn(f"Jarvis: {result.reply}")
+        if result.offline:
+            return 0
+
         history.extend(
             [
                 {"role": "user", "content": text},
-                {"role": "assistant", "content": reply},
+                {"role": "assistant", "content": result.reply},
             ]
         )
-        output_fn(f"Jarvis: {reply}")
 
 
 def main(argv: Sequence[str] | None = None) -> int:

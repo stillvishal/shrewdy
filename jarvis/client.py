@@ -30,12 +30,20 @@ class JarvisClient:
     def chat_url(self) -> str:
         return f"{self.base_url}/v1/chat/completions"
 
-    def chat(self, messages: list[dict[str, str]], *, temperature: float = 0.7) -> str:
+    def complete(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        temperature: float = 0.7,
+    ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "temperature": temperature,
         }
+        if tools:
+            payload["tools"] = tools
         try:
             response = self._session.post(self.chat_url, json=payload, timeout=self.timeout)
             response.raise_for_status()
@@ -51,10 +59,34 @@ class JarvisClient:
             raise JarvisError("llama-server returned a response that was not valid JSON.") from exc
 
         try:
-            content = data["choices"][0]["message"]["content"]
+            message = data["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as exc:
             raise JarvisError("llama-server returned an unexpected response shape.") from exc
+        if not isinstance(message, dict):
+            raise JarvisError("llama-server returned an unexpected response shape.")
 
+        content = message.get("content")
+        if content is not None and not isinstance(content, str):
+            raise JarvisError("llama-server returned non-text message content.")
+
+        tool_calls = message.get("tool_calls")
+        if tool_calls is not None:
+            if not isinstance(tool_calls, list):
+                raise JarvisError("llama-server returned malformed tool_calls.")
+            if not tool_calls:
+                tool_calls = None
+
+        if not tool_calls and not isinstance(content, str):
+            raise JarvisError("llama-server returned an unexpected response shape.")
+
+        result: dict[str, Any] = {"role": "assistant", "content": content}
+        if tool_calls:
+            result["tool_calls"] = tool_calls
+        return result
+
+    def chat(self, messages: list[dict[str, Any]], *, temperature: float = 0.7) -> str:
+        message = self.complete(messages, temperature=temperature)
+        content = message.get("content")
         if not isinstance(content, str):
             raise JarvisError("llama-server returned non-text message content.")
         return content

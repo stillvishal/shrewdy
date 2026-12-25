@@ -1,1 +1,1 @@
-"""Jarvis tools (populated from Phase 2 onward)."""
+"""Jarvis desktop tools and tool registry."""

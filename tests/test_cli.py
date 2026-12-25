@@ -1,7 +1,11 @@
+import copy
+import json
+
 import pytest
 
 import jarvis.cli as cli
 from jarvis.client import JarvisError
+from jarvis.tools.registry import ToolOutcome
 
 
 class FakeClient:
@@ -9,12 +13,36 @@ class FakeClient:
         self.outcomes = list(outcomes)
         self.calls = []
 
-    def chat(self, messages):
-        self.calls.append(messages)
+    def complete(self, messages, *, tools=None, temperature=0.7):
+        self.calls.append(
+            {
+                "messages": copy.deepcopy(messages),
+                "tools": tools,
+                "temperature": temperature,
+            }
+        )
         outcome = self.outcomes.pop(0)
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
+
+
+def assistant(content):
+    return {"role": "assistant", "content": content}
+
+
+def tool_call(name, arguments, call_id="call_1"):
+    return {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)},
+            }
+        ],
+    }
 
 
 def run_cli(client, inputs):
@@ -38,7 +66,7 @@ def run_cli(client, inputs):
 
 
 def test_single_turn_sends_system_prompt_and_user_message():
-    client = FakeClient(["At your service."])
+    client = FakeClient([assistant("At your service.")])
 
     code, outputs, errors = run_cli(client, ["Hello", "exit"])
 
@@ -46,21 +74,26 @@ def test_single_turn_sends_system_prompt_and_user_message():
     assert errors == []
     assert "Jarvis: At your service." in outputs
     assert len(client.calls) == 1
-    messages = client.calls[0]
+    messages = client.calls[0]["messages"]
     assert [message["role"] for message in messages] == ["system", "user"]
     assert "Jarvis" in messages[0]["content"]
     assert messages[1]["content"] == "Hello"
+    assert [tool["function"]["name"] for tool in client.calls[0]["tools"]] == [
+        "open_folder",
+        "launch_app",
+        "launch_game",
+    ]
 
 
 def test_history_is_kept_between_turns():
-    client = FakeClient(["reply one", "reply two"])
+    client = FakeClient([assistant("reply one"), assistant("reply two")])
 
     code, outputs, errors = run_cli(client, ["one", "two", "quit"])
 
     assert code == 0
     assert errors == []
     assert len(client.calls) == 2
-    second_turn = client.calls[1]
+    second_turn = client.calls[1]["messages"]
     assert [message["role"] for message in second_turn] == [
         "system",
         "user",
@@ -76,19 +109,22 @@ def test_history_is_kept_between_turns():
 
 
 def test_clear_resets_history():
-    client = FakeClient(["r1", "r2"])
+    client = FakeClient([assistant("r1"), assistant("r2")])
 
     code, outputs, errors = run_cli(client, ["one", "/clear", "two", "/exit"])
 
     assert code == 0
     assert "Conversation cleared." in outputs
     assert len(client.calls) == 2
-    assert [message["role"] for message in client.calls[1]] == ["system", "user"]
-    assert client.calls[1][-1]["content"] == "two"
+    assert [message["role"] for message in client.calls[1]["messages"]] == [
+        "system",
+        "user",
+    ]
+    assert client.calls[1]["messages"][-1]["content"] == "two"
 
 
 def test_errors_are_reported_and_session_continues():
-    client = FakeClient([JarvisError("boom"), "recovered"])
+    client = FakeClient([JarvisError("boom"), assistant("recovered")])
 
     code, outputs, errors = run_cli(client, ["bad", "good", "exit"])
 
@@ -96,8 +132,11 @@ def test_errors_are_reported_and_session_continues():
     assert errors == ["Error: boom"]
     assert "Jarvis: recovered" in outputs
     assert len(client.calls) == 2
-    assert [message["role"] for message in client.calls[1]] == ["system", "user"]
-    assert client.calls[1][-1]["content"] == "good"
+    assert [message["role"] for message in client.calls[1]["messages"]] == [
+        "system",
+        "user",
+    ]
+    assert client.calls[1]["messages"][-1]["content"] == "good"
 
 
 def test_blank_input_is_skipped():
@@ -134,6 +173,181 @@ def test_keyboard_interrupt_exits_cleanly():
     )
 
     assert code == 0
+
+
+def test_tool_call_is_executed_and_result_sent_back(monkeypatch):
+    executed = []
+
+    def fake_execute(name, arguments):
+        executed.append((name, arguments))
+        return ToolOutcome(
+            content='{"status": "launched", "app": "chrome"}',
+            ok=True,
+        )
+
+    monkeypatch.setattr(cli, "execute_tool", fake_execute)
+    client = FakeClient(
+        [tool_call("launch_app", {"app": "chrome"}), assistant("Chrome is up, sir.")]
+    )
+
+    code, outputs, errors = run_cli(client, ["open chrome", "exit"])
+
+    assert code == 0
+    assert errors == []
+    assert executed == [("launch_app", json.dumps({"app": "chrome"}))]
+    assert len(client.calls) == 2
+    second_messages = client.calls[1]["messages"]
+    assert [message["role"] for message in second_messages] == [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+    ]
+    tool_message = second_messages[-1]
+    assert tool_message["tool_call_id"] == "call_1"
+    assert tool_message["name"] == "launch_app"
+    assert json.loads(tool_message["content"]) == {
+        "status": "launched",
+        "app": "chrome",
+    }
+    assert "Jarvis: Chrome is up, sir." in outputs
+
+
+def test_tool_errors_are_returned_as_tool_message(monkeypatch):
+    monkeypatch.setattr(
+        cli,
+        "execute_tool",
+        lambda name, arguments: ToolOutcome(
+            content='{"error": "Unknown app \'nope\'."}',
+            ok=False,
+        ),
+    )
+    client = FakeClient(
+        [
+            tool_call("launch_app", {"app": "nope"}),
+            assistant("My apologies, that app is not allowed."),
+        ]
+    )
+
+    code, outputs, errors = run_cli(client, ["launch nope", "exit"])
+
+    assert code == 0
+    assert errors == []
+    tool_message = client.calls[1]["messages"][-1]
+    assert json.loads(tool_message["content"]) == {"error": "Unknown app 'nope'."}
+    assert "Jarvis: My apologies" in outputs[-1]
+
+
+def test_launch_game_skips_next_model_call_and_prints_signoff(monkeypatch):
+    executed = []
+
+    def fake_execute(name, arguments):
+        executed.append((name, arguments))
+        return ToolOutcome(
+            content='{"status": "launched", "game": "apex"}',
+            ok=True,
+            stops_server=True,
+        )
+
+    monkeypatch.setattr(cli, "execute_tool", fake_execute)
+    client = FakeClient([tool_call("launch_game", {"game": "apex"})])
+    input_prompts = []
+
+    def fake_input(prompt):
+        input_prompts.append(prompt)
+        if len(input_prompts) > 1:
+            raise AssertionError("CLI should exit after launch_game")
+        return "play apex"
+
+    outputs = []
+    errors = []
+
+    code = cli.run_cli(
+        client,
+        input_fn=fake_input,
+        output_fn=outputs.append,
+        error_fn=errors.append,
+    )
+
+    assert code == 0
+    assert errors == []
+    assert len(client.calls) == 1
+    assert executed == [("launch_game", json.dumps({"game": "apex"}))]
+    assert f"Jarvis: {cli.GAME_SIGNOFF}" in outputs
+    assert len(input_prompts) == 1
+
+
+def test_tool_loop_gets_final_answer_without_tools_after_max_rounds(monkeypatch):
+    monkeypatch.setattr(
+        cli,
+        "execute_tool",
+        lambda name, arguments: ToolOutcome(content='{"ok": true}', ok=True),
+    )
+    rounds = cli.MAX_TOOL_ROUNDS
+    outcomes = [
+        tool_call("open_folder", {"folder": "downloads"}, call_id=f"c{i}")
+        for i in range(rounds)
+    ]
+    outcomes.append(assistant("Stopping now."))
+    client = FakeClient(outcomes)
+
+    code, outputs, errors = run_cli(client, ["loop", "exit"])
+
+    assert code == 0
+    assert errors == []
+    assert len(client.calls) == rounds + 1
+    assert client.calls[-1]["tools"] is None
+    assert "Jarvis: Stopping now." in outputs
+
+
+def test_tool_loop_errors_when_final_completion_has_no_text(monkeypatch):
+    monkeypatch.setattr(
+        cli,
+        "execute_tool",
+        lambda name, arguments: ToolOutcome(content='{"ok": true}', ok=True),
+    )
+    rounds = cli.MAX_TOOL_ROUNDS
+    outcomes = [
+        tool_call("open_folder", {"folder": "downloads"}, call_id=f"c{i}")
+        for i in range(rounds)
+    ]
+    outcomes.append(tool_call("open_folder", {"folder": "downloads"}, call_id="c6"))
+    client = FakeClient(outcomes)
+
+    code, outputs, errors = run_cli(client, ["loop", "exit"])
+
+    assert code == 0
+    assert len(errors) == 1
+    assert "Tool call limit reached" in errors[0]
+    assert len(outputs) == 1
+    assert "Jarvis ready" in outputs[0]
+
+
+def test_malformed_tool_call_returns_error_tool_message(monkeypatch):
+    executed = []
+    monkeypatch.setattr(
+        cli,
+        "execute_tool",
+        lambda name, arguments: executed.append((name, arguments))
+        or ToolOutcome(content='{"ok": true}', ok=True),
+    )
+    malformed = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [{"id": "bad", "type": "function", "function": {}}],
+    }
+    client = FakeClient([malformed, assistant("Recovered.")])
+
+    code, outputs, errors = run_cli(client, ["broken", "exit"])
+
+    assert code == 0
+    assert executed == []
+    tool_message = client.calls[1]["messages"][-1]
+    assert tool_message["tool_call_id"] == "bad"
+    assert json.loads(tool_message["content"]) == {
+        "error": "Malformed tool call: missing function name."
+    }
+    assert "Jarvis: Recovered." in outputs
 
 
 def test_parse_args_uses_env_defaults(monkeypatch):
