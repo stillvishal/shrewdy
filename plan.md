@@ -1,0 +1,64 @@
+Here is the complete master plan for everything you want in **Jarvis**, organized by feature, the exact tech stack that fits your **HP Victus (RTX 4050, 6 GB VRAM)**, and a step-by-step build order so you don't overwhelm yourself.
+
+---
+
+### 1. Everything You Want in Jarvis (Feature + Tech Stack)
+
+| Feature | What It Does | Tech Stack (Local, 6 GB VRAM Friendly) |
+| --- | --- | --- |
+| **Core Brain & Personality** | Runs locally with a witty, sharp persona (no RL needed). | `Qwen3-4B-Q4_K_M.gguf` via `llama-server` (`localhost:9931`) + Python (`FastAPI` or `requests`) + custom **System Prompt** |
+| **Desktop Automation** | Opens folders, edits files, launches Chrome, Spotify, and games (Apex Legends, Dota 2, Ghost of Tsushima). | Python `subprocess` / `os.startfile()` + `tool_calls` (function calling) + Steam URLs (`steam://rungameid/...`) + auto-stop `llama-server` on game launch to free VRAM |
+| **Long-Term Memory** | Remembers your profile, preferences, past chats, and project notes across sessions. | **SQLite** (fixed facts & profile injected into system prompt) + **Vector DB** (`ChromaDB` or `sqlite-vec`) for **RAG** on past chats/notes |
+| **Alarms & Reminders** | Siri-style timed alerts and reminders that survive reboots and don't hurt gaming FPS. | **SQLite** (`reminders` table) + `APScheduler` (CPU background loop) + `win11toast` (Windows popups) + `winsound` / `Piper` TTS |
+| **PDF Reader & Generator** | Reads PDFs to generate structured notes; turns your data into downloadable `.pdf` files. | **Read:** `PyMuPDF` (`fitz`) or `pypdf` (chunking/RAG for long docs) <br>
+
+<br> **Write:** `reportlab`, `fpdf2`, or `WeasyPrint` (Markdown/HTML → PDF) |
+| **Voice Control (Hands-Free)** | Always-on *"Hey Jarvis"* wake word, speech-to-text, and voice replies—all on CPU so it leaves your GPU free. | **Wake word:** `openWakeWord` or `Picovoice Porcupine` <br>
+
+<br> **STT:** `faster-whisper` (`tiny`/`base` on CPU) <br>
+
+<br> **TTS:** `Piper` or `pyttsx3` |
+| **Image Reading (Vision)** | Reads screenshots, error logs, or photos. | **Option A (Lightest):** `pytesseract` / `EasyOCR` (text extraction) <br>
+
+<br> **Option B (Full Vision):** Swap to `Qwen2.5-VL-3B` or `Gemma-3-4B-it` with `--mmproj` |
+| **Image Generation** | Creates wallpapers/images from text prompts. | **Local:** `FLUX.2 [klein] 4B` (GGUF `Q4_K_M`, ~2.6 GB) or `SD 1.5 / SD Turbo` via ComfyUI API / `diffusers` (pause `llama-server` while generating) <br>
+
+<br> **Or Cloud:** OpenRouter / Hugging Face API |
+
+---
+
+### 2. Progressive Build Roadmap (Build in This Order)
+
+#### Phase 1: Core Text Assistant + Personality (Weekend 1)
+
+* Fix your startup command by passing the real path to your `.gguf` file (`llama serve -m "C:\actual\path\Qwen3-4B-Q4_K_M.gguf"`).
+* Write a small Python CLI/script that talks to `http://localhost:9931/v1/chat/completions`.
+* Add a **system prompt** giving Jarvis his personality and dynamically inject the current date/time (`datetime.now()`).
+
+#### Phase 2: Tool Calling & Desktop Control (Week 2)
+
+* Wire up `tool_calls` JSON handling in your Python wrapper.
+* Build your first 3 tools: `open_folder()`, `launch_app()` (Chrome/Spotify), and `launch_game()` (Apex/Dota 2).
+* Add the **VRAM safety switch** inside `launch_game()` so it automatically kills `llama-server` right after launching a game.
+
+#### Phase 3: Persistent Memory & Reminders (Week 3)
+
+* Set up a single **SQLite** database file (`jarvis.db`) with two tables: `facts` (user profile) and `reminders`.
+* Inject the `facts` table into every system prompt so Jarvis "knows" you.
+* Add a `set_reminder()` tool and a tiny background thread with `APScheduler` + `win11toast` so alarms pop up even when `llama-server` is off.
+
+#### Phase 4: PDF Notes & RAG (Week 4)
+
+* Add `read_pdf_notes()` using `PyMuPDF` and `create_pdf()` using `fpdf2` or `WeasyPrint`.
+* Add a local vector store (`ChromaDB` or `sqlite-vec`) to index long PDFs and past chat summaries so you never hit your `-c` context limit.
+
+#### Phase 5: Hands-Free Voice (Week 5)
+
+* Bolt on `openWakeWord` → `faster-whisper` (CPU) → `Piper` TTS in front of your existing Phase 1–4 pipeline.
+* Keep all audio models on **CPU** so they don't touch your RTX 4050's 6 GB VRAM.
+
+#### Phase 6: Vision & Image Gen (Optional Add-ons)
+
+* Add `EasyOCR` / `pytesseract` first if you mainly want Jarvis to read code/error screenshots.
+* Only add **local image generation** (`FLUX.2 [klein] 4B` or ComfyUI) or a full VLM once Phases 1–5 feel rock solid—with a quick VRAM-swap helper that pauses `llama-server` while generating images.
+
