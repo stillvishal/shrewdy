@@ -1,5 +1,8 @@
 requests>=2.31
 APScheduler<4,>=3.10
+PyMuPDF>=1.24
+fpdf2>=2.7
+sqlite-vec>=0.1
 
 [:sys_platform == "win32"]
 win11toast

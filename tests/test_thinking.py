@@ -12,19 +12,37 @@ from jarvis.thinking import should_enable_thinking
         "bye",
         "thanks",
         "what time is it",
-        "open chrome",
-        "launch spotify",
-        "remind me to stretch at 4pm",
         "list reminders",
         "cancel reminder 3",
         "remember that my favorite color is blue",
         "forget my favorite color",
-        "open python",
         "remember the algorithm",
     ],
 )
 def test_simple_greetings_and_direct_commands_skip_thinking(text):
     assert should_enable_thinking(text) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "open chrome",
+        "open python",
+        "launch spotify",
+        "remind me to stretch at 4pm",
+        "create a pdf titled Weekly Notes",
+        "make pdf of my notes",
+        "read pdf notes.pdf",
+        "save this to my notes",
+        r"create a pdf at C:\Users\Vishal\Desktop\test_notes2.pdf",
+        r"write this to Desktop\notes.txt",
+        "read /tmp/test_notes.pdf",
+        "open ~/notes.txt",
+        "read ./docs/notes.md",
+    ],
+)
+def test_tool_and_action_requests_enable_thinking(text):
+    assert should_enable_thinking(text) is True
 
 
 @pytest.mark.parametrize(

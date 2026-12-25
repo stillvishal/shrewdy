@@ -136,6 +136,8 @@ def test_single_turn_sends_system_prompt_and_user_message():
         "set_reminder",
         "list_reminders",
         "cancel_reminder",
+        "read_pdf_notes",
+        "create_pdf",
     ]
 
 
@@ -210,9 +212,9 @@ def test_auto_thinking_enables_complex_prompt_and_prints_indicator():
 
 
 def test_auto_thinking_leaves_simple_command_fast():
-    client = FakeClient([assistant("Opening Chrome, sir.")])
+    client = FakeClient([assistant("No pending reminders, sir.")])
 
-    code, outputs, errors = run_cli(client, ["open chrome", "exit"])
+    code, outputs, errors = run_cli(client, ["list reminders", "exit"])
 
     assert code == 0
     assert errors == []
@@ -278,7 +280,62 @@ def test_streaming_tool_round_buffers_tool_call_then_streams_final_reply(monkeyp
     assert errors == []
     assert len(client.calls) == 2
     assert streamed == ["Jarvis: ", "Chrome", " is", " up,", " sir.", "\n"]
+    assert "[tool: launch_app]" in outputs
     assert "Jarvis: Chrome is up, sir." in outputs
+
+
+def test_tool_execution_prints_tool_log_line(monkeypatch):
+    monkeypatch.setattr(
+        cli,
+        "execute_tool",
+        lambda name, arguments: ToolOutcome(content='{"ok": true}', ok=True),
+    )
+    client = FakeClient(
+        [tool_call("open_folder", {"folder": "downloads"}), assistant("Done.")]
+    )
+
+    code, outputs, errors = run_cli(client, ["open downloads", "exit"])
+
+    assert code == 0
+    assert errors == []
+    assert outputs == [
+        outputs[0],
+        "[auto-think]",
+        "[tool: open_folder]",
+        "Jarvis: Done.",
+    ]
+    assert "Jarvis ready" in outputs[0]
+
+
+def test_markdown_is_stripped_from_non_streamed_reply():
+    client = FakeClient([assistant("This is **very** *important*, sir.")])
+
+    code, outputs, errors = run_cli(
+        client, ["/think tell me something", "exit"]
+    )
+
+    assert code == 0
+    assert errors == []
+    assert "Jarvis: This is very important, sir." in outputs
+
+
+def test_markdown_is_stripped_from_streamed_thinking_reply():
+    client = StreamingFakeClient([assistant("This is **very** *important*, sir.")])
+    streamed = []
+
+    code, outputs, errors = run_cli(
+        client,
+        ["explain this", "exit"],
+        stream_fn=streamed.append,
+    )
+
+    assert code == 0
+    assert errors == []
+    assert client.calls[0]["enable_thinking"] is True
+    assert "[auto-think]" in outputs
+    assert "".join(streamed) == "Jarvis: This is very important, sir.\n"
+    assert "Jarvis: This is very important, sir." in outputs
+    assert "*" not in "".join(streamed)
 
 
 def test_think_toggle_switches_sticky_thinking_mode():
@@ -497,8 +554,8 @@ def test_tool_loop_errors_when_final_completion_has_no_text(monkeypatch):
     assert code == 0
     assert len(errors) == 1
     assert "Tool call limit reached" in errors[0]
-    assert len(outputs) == 1
     assert "Jarvis ready" in outputs[0]
+    assert outputs[1:] == ["[tool: open_folder]"] * rounds
 
 
 def test_malformed_tool_call_returns_error_tool_message(monkeypatch):

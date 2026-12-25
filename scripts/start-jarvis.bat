@@ -8,9 +8,13 @@ start "Jarvis llama-server" llama serve -m "D:\torrent\Qwen3-4B-Q4_K_M.gguf" --p
 echo Waiting for Qwen3-4B to load on RTX 4050...
 timeout /t 8 /nobreak >nul
 
-:: 3. Run Jarvis from the project directory
-cd /d "%~dp0.."
-python -m jarvis
+:: 3. Run Jarvis from the project directory using the Windows .venv-win
+pushd "%~dp0.."
+set "JARVIS_PYTHON=.venv-win\Scripts\python.exe"
+if not exist "%JARVIS_PYTHON%" set "JARVIS_PYTHON=.venv\Scripts\python.exe"
+if not exist "%JARVIS_PYTHON%" set "JARVIS_PYTHON=python"
+"%JARVIS_PYTHON%" -m jarvis
+popd
 
 :: 4. Stop llama service when Jarvis exits
 echo.

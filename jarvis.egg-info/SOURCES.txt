@@ -9,10 +9,13 @@ jarvis/config.py
 jarvis/daemon.py
 jarvis/facts.py
 jarvis/notify.py
+jarvis/poller.py
 jarvis/prompt.py
+jarvis/rag.py
 jarvis/reminders.py
 jarvis/services.py
 jarvis/storage.py
+jarvis/thinking.py
 jarvis.egg-info/PKG-INFO
 jarvis.egg-info/SOURCES.txt
 jarvis.egg-info/dependency_links.txt
@@ -22,6 +25,7 @@ jarvis.egg-info/top_level.txt
 jarvis/tools/__init__.py
 jarvis/tools/desktop.py
 jarvis/tools/facts.py
+jarvis/tools/pdf.py
 jarvis/tools/registry.py
 jarvis/tools/reminders.py
 tests/test_cli.py
@@ -30,9 +34,14 @@ tests/test_config.py
 tests/test_daemon.py
 tests/test_facts.py
 tests/test_notify.py
+tests/test_pdf_tools.py
+tests/test_poller.py
 tests/test_prompt.py
+tests/test_rag.py
 tests/test_reminders.py
+tests/test_start_script.py
 tests/test_storage.py
+tests/test_thinking.py
 tests/test_tools_desktop.py
 tests/test_tools_phase3.py
 tests/test_tools_registry.py

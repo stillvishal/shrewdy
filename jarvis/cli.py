@@ -41,6 +41,13 @@ def _print_stream_chunk(chunk: str) -> None:
     print(chunk, end="", flush=True)
 
 
+def strip_markdown(text: str) -> str:
+    """Remove raw Markdown emphasis markers from plain-text replies."""
+    if not isinstance(text, str):
+        return text
+    return text.replace("**", "").replace("*", "")
+
+
 def _complete_model(
     client: JarvisClient,
     messages: list[dict[str, Any]],
@@ -117,6 +124,7 @@ def run_turn(
     services: Any = None,
     enable_thinking: bool = False,
     on_token: Callable[[str], None] | None = None,
+    on_tool: Callable[[str], None] | None = None,
 ) -> TurnResult:
     facts_store = getattr(services, "facts", None)
     facts = facts_store.prompt_lines() if facts_store is not None else []
@@ -138,7 +146,7 @@ def run_turn(
             reply = assistant.get("content")
             if not isinstance(reply, str):
                 raise JarvisError("llama-server returned an empty reply.")
-            return TurnResult(reply=reply)
+            return TurnResult(reply=strip_markdown(reply))
 
         messages.append(assistant)
         for index, raw_call in enumerate(tool_calls):
@@ -151,6 +159,11 @@ def run_turn(
                     ok=False,
                 )
             else:
+                tool_line = f"[tool: {name}]"
+                if on_tool is not None:
+                    on_tool(tool_line)
+                else:
+                    print(tool_line, flush=True)
                 if services is None:
                     outcome = execute_tool(name, arguments)
                 else:
@@ -177,7 +190,7 @@ def run_turn(
         raise JarvisError(
             f"Tool call limit reached ({max_tool_rounds} rounds); stopping this turn."
         )
-    return TurnResult(reply=reply)
+    return TurnResult(reply=strip_markdown(reply))
 
 
 def _default_poller(store: Any) -> BackgroundReminderPoller:
@@ -260,10 +273,13 @@ def run_cli(
 
             def on_token(chunk: str) -> None:
                 nonlocal printed_prefix
+                cleaned = strip_markdown(chunk)
+                if not cleaned:
+                    return
                 if not printed_prefix:
                     stream_fn("Jarvis: ")
                     printed_prefix = True
-                stream_fn(chunk)
+                stream_fn(cleaned)
 
             try:
                 result = run_turn(
@@ -273,6 +289,7 @@ def run_cli(
                     services=services,
                     enable_thinking=enable_thinking,
                     on_token=on_token,
+                    on_tool=output_fn,
                 )
             except JarvisError as exc:
                 if printed_prefix:

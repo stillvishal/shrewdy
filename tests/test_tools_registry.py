@@ -18,6 +18,8 @@ def test_tool_definitions_expose_allowlists():
         "set_reminder",
         "list_reminders",
         "cancel_reminder",
+        "read_pdf_notes",
+        "create_pdf",
     ]
     assert all(item["type"] == "function" for item in definitions)
 
@@ -76,6 +78,8 @@ def test_tool_prompt_mentions_tools_aliases_and_vram_rule():
         "set_reminder",
         "list_reminders",
         "cancel_reminder",
+        "read_pdf_notes",
+        "create_pdf",
         "explicitly asks",
         "apex",
         "dota2",

@@ -7,6 +7,7 @@ from typing import Any
 
 from . import desktop
 from . import facts as facts_tools
+from . import pdf as pdf_tools
 from . import reminders as reminders_tools
 from .desktop import FOLDER_NAMES, GAME_URIS, ToolError
 
@@ -179,6 +180,52 @@ TOOL_SPECS: dict[str, ToolSpec] = {
         handler_name="cancel_reminder",
         module="reminders",
     ),
+    "read_pdf_notes": ToolSpec(
+        name="read_pdf_notes",
+        description=(
+            "Read a PDF file and return clean text extracted page-by-page."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Path to the PDF file to read.",
+                }
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+        handler_name="read_pdf_notes",
+        module="pdf",
+    ),
+    "create_pdf": ToolSpec(
+        name="create_pdf",
+        description=(
+            "Create a plain-text PDF file with a title and body content."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "output_path": {
+                    "type": "string",
+                    "description": "Path where the PDF should be written.",
+                },
+                "title": {
+                    "type": "string",
+                    "description": "Title heading for the PDF.",
+                },
+                "content": {
+                    "type": "string",
+                    "description": "Plain-text body content for the PDF.",
+                },
+            },
+            "required": ["output_path", "title", "content"],
+            "additionalProperties": False,
+        },
+        handler_name="create_pdf",
+        module="pdf",
+    ),
 }
 
 
@@ -215,6 +262,8 @@ def tool_prompt() -> str:
         "reminder daemon is running.\n"
         "- list_reminders(): list pending reminders with their IDs and due times.\n"
         "- cancel_reminder(id): cancel a pending reminder by its numeric ID.\n"
+        "- read_pdf_notes(path): extract clean text page-by-page from a PDF file.\n"
+        "- create_pdf(output_path, title, content): create a plain-text PDF file.\n"
         "Use these tools when the user asks. open_folder and launch_game accept only "
         "the listed aliases. launch_game stops llama-server first to free the GPU's "
         "6 GB VRAM for the game; Jarvis goes offline while the game runs. Saved "
@@ -274,6 +323,8 @@ def _resolve_handler(spec: ToolSpec, services: Any) -> Any:
         if store is None:
             raise ToolError("Reminder storage is not available.")
         return partial(getattr(reminders_tools, spec.handler_name), store)
+    if spec.module == "pdf":
+        return getattr(pdf_tools, spec.handler_name)
     raise ToolError(f"Tool module '{spec.module}' is not available.")
 
 

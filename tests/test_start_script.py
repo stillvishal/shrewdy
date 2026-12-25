@@ -29,14 +29,20 @@ def test_start_script_starts_llama_serve_with_rtx_4050_flags_and_thinking_capabl
 def test_start_script_runs_jarvis_from_project_directory():
     script = read_script()
 
-    assert 'cd /d "%~dp0.."' in script
-    assert script.index('cd /d "%~dp0.."') < script.index("python -m jarvis")
+    assert 'pushd "%~dp0.."' in script
+    assert "popd" in script
+    assert r".venv-win\Scripts\python.exe" in script
+    assert r".venv\Scripts\python.exe" in script
+    assert "set \"JARVIS_PYTHON=python\"" in script
+    assert '"%JARVIS_PYTHON%" -m jarvis' in script
+    assert script.index('pushd "%~dp0.."') < script.index("-m jarvis")
+    assert script.index("-m jarvis") < script.index("popd")
 
 
 def test_start_script_waits_and_stops_llama_service_after_jarvis_exits():
     script = read_script()
     wait_index = script.index("timeout /t 8 /nobreak >nul")
-    python_index = script.index("python -m jarvis")
+    python_index = script.index("-m jarvis")
     stop_index = script.index("llama service stop")
 
     assert wait_index < python_index < stop_index

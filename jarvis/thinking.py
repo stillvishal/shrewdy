@@ -42,13 +42,28 @@ SIMPLE_PHRASES = {
 }
 
 DIRECT_COMMAND_PREFIXES = (
-    "open",
-    "launch",
-    "remind me",
     "list reminders",
     "cancel reminder",
     "remember",
     "forget",
+)
+
+ACTION_KEYWORDS = (
+    "pdf",
+    "save",
+    "open",
+    "launch",
+    "remind",
+    "create",
+    "make",
+    "read",
+    "write",
+)
+
+_PATH_PATTERNS = (
+    re.compile(r"[A-Za-z]:[\\/]"),
+    re.compile(r"[A-Za-z0-9_.-]+\\[A-Za-z0-9_.\\-]+"),
+    re.compile(r"(?:^|[\s\"'(])(?:~|\.{1,2})?/[^\s\"')]+"),
 )
 
 _LONG_PROMPT_WORDS = 18
@@ -71,8 +86,13 @@ def should_enable_thinking(text: str) -> bool:
     for prefix in DIRECT_COMMAND_PREFIXES:
         if normalized == prefix or normalized.startswith(f"{prefix} "):
             return False
+
+    padded = f" {normalized} "
+    if any(pattern.search(text) for pattern in _PATH_PATTERNS):
+        return True
+    if any(f" {keyword} " in padded for keyword in ACTION_KEYWORDS):
+        return True
     if len(text.split()) >= _LONG_PROMPT_WORDS:
         return True
 
-    padded = f" {normalized} "
     return any(f" {keyword} " in padded for keyword in THINKING_KEYWORDS)

@@ -1,6 +1,6 @@
 # Jarvis
 
-Local AI assistant powered by `llama-server`. Phase 1 is a text CLI with a Jarvis persona and live date/time awareness; Phase 2 adds whitelisted desktop tools with tool calling and a VRAM safety switch for games; Phase 3 adds persistent facts in SQLite, one-off reminders delivered by a standalone daemon, and hybrid Qwen3 thinking (off by default, `/think` for reasoning).
+Local AI assistant powered by `llama-server`. Phase 1 is a text CLI with a Jarvis persona and live date/time awareness; Phase 2 adds whitelisted desktop tools with tool calling and a VRAM safety switch for games; Phase 3 adds persistent facts in SQLite, one-off reminders delivered by a standalone daemon, and hybrid Qwen3 thinking (off by default, `/think` for reasoning); Phase 4 adds PDF reading/creation (`PyMuPDF`, `fpdf2`) and a local `sqlite-vec` RAG store for long PDFs and chat summaries.
 
 ## Prerequisites
 
@@ -14,11 +14,31 @@ llama serve -m "D:\torrent\Qwen3-4B-Q4_K_M.gguf" --port 9931 --host 0.0.0.0 --ji
 
 ## Setup
 
+All dependencies live in local virtual environments (kept out of Git):
+
+- `.venv/` — WSL/Linux development and tests (`python3 -m venv .venv`).
+- `.venv-win/` — native Windows environment used by `scripts\start-jarvis.bat` and double-click launches.
+
 ```sh
-python -m pip install -e ".[dev]"
+python3 -m venv .venv
+.venv/bin/python3 -m pip install --upgrade pip
+.venv/bin/python3 -m pip install -e ".[dev]"
 ```
 
-Runtime dependencies are `requests`, `APScheduler>=3.10,<4`, and `win11toast` on Windows.
+For the Windows launcher, create `.venv-win` from Windows CMD in the project directory:
+
+```bat
+python -m venv .venv-win
+.venv-win\Scripts\python.exe -m pip install --upgrade pip
+.venv-win\Scripts\pip install -r requirements.txt
+```
+
+(From WSL, you can run the same steps through `cmd.exe /c "pushd \\wsl.localhost\Ubuntu\home\vishal\projects\jarvis && python -m venv .venv-win && .venv-win\Scripts\pip install -r requirements.txt && popd"`.)
+Dependencies are declared in `pyproject.toml` and mirrored in `requirements.txt`:
+`requests`, `APScheduler>=3.10,<4`, `PyMuPDF`, `fpdf2`, `sqlite-vec`, plus
+`win11toast` on Windows and `pytest` for development. Run WSL commands and
+tests with `.venv/bin/python3`, for example `.venv/bin/python3 -m jarvis` and
+`.venv/bin/python3 -m pytest`.
 
 ## Run
 
@@ -42,7 +62,7 @@ Reminders are handled by the separate daemon; install its startup launcher once 
 ### Manual launch
 
 ```sh
-python -m jarvis
+.venv/bin/python3 -m jarvis
 ```
 
 Options: `--base-url` (default `http://127.0.0.1:9931`), `--model` (default `Qwen3-4B-Q4_K_M`), `--timeout` (default `60`). Equivalent env vars: `JARVIS_BASE_URL`, `JARVIS_MODEL`, `JARVIS_TIMEOUT`. Replies stream to the terminal as tokens arrive (tool-call rounds are buffered so tool execution completes reliably), and the system prompt asks for plain text without Markdown formatting.
@@ -82,6 +102,33 @@ python -m jarvis.daemon --once               # deliver due reminders once and ex
 
 When `launch_game` stops `llama-server` and exits the CLI, the separate reminder daemon keeps running.
 
+## PDF notes and local RAG (Phase 4)
+
+Jarvis exposes two PDF tools to Qwen3:
+
+- `read_pdf_notes(path)`: reads a PDF with PyMuPDF (`fitz`) and returns clean text page-by-page plus the combined text and page count.
+- `create_pdf(output_path, title, content)`: creates a plain-text PDF with `fpdf2` (pure Python, no system libraries needed on Windows/WSL), creating parent folders as needed.
+
+The local RAG helpers live in `jarvis/rag.py` and use `sqlite-vec` inside the same `jarvis.db` database (no extra service or GPU use):
+
+- `chunk_text(text, chunk_size=800, overlap=120)`: overlapping word-boundary chunks.
+- `RAGStore(db).index_document(source, text, title=..., metadata=...)` and `index_summary(summary, source=..., title=...)` / `index_chat_summary(...)`: chunk, embed with a deterministic local hashed bag-of-words embedding, and store vectors with `sqlite-vec`.
+- `RAGStore(db).retrieve(query, top_k=5)`: return the top-k relevant chunks with source, title, chunk index, distance, and score.
+- Module-level `index_document`, `index_summary`, and `retrieve` helpers accept a `RAGStore`, `Database`, or DB path.
+
+```python
+from jarvis.config import get_db_path
+from jarvis.rag import RAGStore
+from jarvis.storage import Database
+
+db = Database(get_db_path())
+rag = RAGStore(db)
+rag.index_document("notes.pdf", extracted_text, title="Notes")
+hits = rag.retrieve("what did the notes say about reminders", top_k=5)
+```
+
+Indexing long PDFs into chunks lets Jarvis retrieve only the relevant pieces later instead of sending an entire document through the `-c 8192` context window.
+
 ## Tools
 
 `open_folder` and `launch_game` accept only whitelisted aliases; `launch_app` accepts any installed app name:
@@ -89,11 +136,12 @@ When `launch_game` stops `llama-server` and exits the CLI, the separate reminder
 - `open_folder(folder)`: `desktop`, `documents`, `downloads`
 - `launch_app(app)`: any app name/executable, e.g. `chrome`, `spotify`. On Windows it checks the `apps_cache.json` cache (repo root, gitignored) first, then `shutil.which(app)`, Start Menu `.lnk` shortcuts (exact stem match, then substring), and finally PowerShell `Get-StartApps | ConvertTo-Json` (exact name match, then substring). Found paths are saved to the cache and opened with `os.startfile`; `shell:AppsFolder\<AppID>` entries are opened via `explorer.exe shell:AppsFolder\<AppID>`. Not-found apps return an error without writing the cache.
 - `launch_game(game)`: `apex` (Steam 1172470), `dota2` (Steam 570)
+- `read_pdf_notes(path)` and `create_pdf(output_path, title, content)`
 
 `launch_game` kills the configured llama process first to free VRAM, launches the game via its `steam://rungameid/...` URL, then prints a canned sign-off and exits the CLI without calling the model again. Tool calls run automatically, up to 5 tool rounds per user turn; tool errors are returned to the model as error results so it can explain them.
 
 ## Tests
 
 ```sh
-python -m pytest
+.venv/bin/python3 -m pytest -q
 ```
