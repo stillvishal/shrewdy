@@ -8,6 +8,7 @@ ENV_VARS = (
     "JARVIS_TIMEOUT",
     "JARVIS_LLAMA_PROCESS",
     "JARVIS_DB_PATH",
+    "JARVIS_WAKE_SOUND",
 )
 
 
@@ -98,3 +99,26 @@ def test_db_path_blank_override_falls_through(monkeypatch, tmp_path):
     monkeypatch.setenv("JARVIS_DB_PATH", "   ")
 
     assert config.get_db_path() == xdg / "Jarvis" / "jarvis.db"
+
+
+def test_wake_sound_path_env_override(monkeypatch, tmp_path):
+    target = tmp_path / "custom-wake.mp3"
+    monkeypatch.setenv("JARVIS_WAKE_SOUND", f"  {target}  ")
+
+    assert config.get_wake_sound_path() == target
+
+
+def test_wake_sound_path_defaults_to_existing_voices_wake_wav(monkeypatch, tmp_path):
+    voice_dir = tmp_path / "voices"
+    voice_dir.mkdir()
+    default = voice_dir / "wake.wav"
+    default.write_bytes(b"RIFF")
+    monkeypatch.setattr(config, "VOICE_DIR", voice_dir)
+
+    assert config.get_wake_sound_path() == default
+
+
+def test_wake_sound_path_none_when_default_missing(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "VOICE_DIR", tmp_path / "missing-voices")
+
+    assert config.get_wake_sound_path() is None

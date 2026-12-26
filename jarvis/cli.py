@@ -9,7 +9,16 @@ from dataclasses import dataclass
 from typing import Any
 
 from .client import JarvisClient, JarvisError
-from .config import get_base_url, get_db_path, get_model, get_timeout
+from .config import (
+    get_base_url,
+    get_db_path,
+    get_model,
+    get_piper_voice_path,
+    get_stt_model,
+    get_timeout,
+    get_wake_threshold,
+    get_wake_word,
+)
 from .notify import TerminalReminderNotifier
 from .poller import BackgroundReminderPoller
 from .prompt import Message, build_messages
@@ -95,6 +104,36 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         type=float,
         default=get_timeout(),
         help="Request timeout in seconds (default: %(default)s; env: JARVIS_TIMEOUT)",
+    )
+    parser.add_argument(
+        "--voice",
+        action="store_true",
+        help=(
+            "Launch the unified CPU-only text + hands-free voice interface: type at "
+            "the You: prompt or say the wake word at any time. Voice packages are "
+            "imported lazily."
+        ),
+    )
+    parser.add_argument(
+        "--wake-word",
+        default=get_wake_word(),
+        help="openWakeWord wake phrase (default: %(default)s; env: JARVIS_WAKE_WORD)",
+    )
+    parser.add_argument(
+        "--wake-threshold",
+        type=float,
+        default=get_wake_threshold(),
+        help="Wake-word confidence threshold (default: %(default)s; env: JARVIS_WAKE_THRESHOLD)",
+    )
+    parser.add_argument(
+        "--stt-model",
+        default=get_stt_model(),
+        help="faster-whisper model name on CPU (default: %(default)s; env: JARVIS_STT_MODEL)",
+    )
+    parser.add_argument(
+        "--piper-voice",
+        default=str(get_piper_voice_path()),
+        help="Path to Piper .onnx voice model (default: %(default)s; env: JARVIS_PIPER_VOICE)",
     )
     return parser.parse_args(argv)
 
@@ -331,4 +370,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     services = JarvisServices.from_database(db)
     client = JarvisClient(base_url=args.base_url, model=args.model, timeout=args.timeout)
+    if args.voice:
+        # Imported lazily so text mode and tests never require audio packages.
+        from .voice.loop import run_voice_cli
+
+        return run_voice_cli(
+            client,
+            services=services,
+            wake_word=args.wake_word,
+            wake_threshold=args.wake_threshold,
+            stt_model=args.stt_model,
+            piper_voice_path=args.piper_voice,
+        )
     return run_cli(client, services=services)

@@ -7,6 +7,7 @@ from typing import Any
 
 from . import desktop
 from . import facts as facts_tools
+from . import files as file_tools
 from . import pdf as pdf_tools
 from . import reminders as reminders_tools
 from .desktop import FOLDER_NAMES, GAME_URIS, ToolError
@@ -71,6 +72,26 @@ TOOL_SPECS: dict[str, ToolSpec] = {
             "additionalProperties": False,
         },
         handler_name="launch_app",
+    ),
+    "close_app": ToolSpec(
+        name="close_app",
+        description=(
+            "Use this to close, quit, exit, or kill a running app — do NOT use "
+            "launch_app for closing. Resolves mapped app names such as spotify -> "
+            "Spotify.exe and chrome -> chrome.exe, then terminates the process."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "app_name": {
+                    "type": "string",
+                    "description": "Name of the running app to close, e.g. chrome or spotify.",
+                }
+            },
+            "required": ["app_name"],
+            "additionalProperties": False,
+        },
+        handler_name="close_app",
     ),
     "launch_game": ToolSpec(
         name="launch_game",
@@ -226,6 +247,38 @@ TOOL_SPECS: dict[str, ToolSpec] = {
         handler_name="create_pdf",
         module="pdf",
     ),
+    "copy_file": ToolSpec(
+        name="copy_file",
+        description=(
+            "Copy a file or copy this file's contents into a new file directly on "
+            "disk without loading the file into context. Creates parent folders for "
+            "the destination; refuses to overwrite an existing file unless "
+            "overwrite=true."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "source": {
+                    "type": "string",
+                    "description": "Path to the existing file to copy.",
+                },
+                "destination": {
+                    "type": "string",
+                    "description": "Path where the copied file should be written.",
+                },
+                "overwrite": {
+                    "type": "boolean",
+                    "description": (
+                        "Replace the destination if it already exists. Defaults to false."
+                    ),
+                },
+            },
+            "required": ["source", "destination"],
+            "additionalProperties": False,
+        },
+        handler_name="copy_file",
+        module="files",
+    ),
 }
 
 
@@ -251,6 +304,9 @@ def tool_prompt() -> str:
         f"- open_folder(folder): open a whitelisted folder ({folders}).\n"
         "- launch_app(app): launch any installed app by name (searches the app cache, "
         "PATH, and Windows Start Menu shortcuts), e.g. chrome or spotify.\n"
+        "- close_app(app_name): close, quit, exit, or kill a running app — do NOT use "
+        "launch_app for closing. Use mapped names like spotify, chrome, discord, "
+        "firefox, edge, code, or a simple executable name.\n"
         f"- launch_game(game): launch a game ({games}).\n"
         "- remember_fact(key, value): save a durable fact about the user. Only call "
         "this when the user explicitly asks you to remember something.\n"
@@ -264,6 +320,9 @@ def tool_prompt() -> str:
         "- cancel_reminder(id): cancel a pending reminder by its numeric ID.\n"
         "- read_pdf_notes(path): extract clean text page-by-page from a PDF file.\n"
         "- create_pdf(output_path, title, content): create a plain-text PDF file.\n"
+        "- copy_file(source, destination, overwrite=False): copy a file or copy this "
+        "file's contents into a new file directly on disk without loading it into "
+        "context. Creates parent folders; refuses to overwrite unless overwrite=true.\n"
         "Use these tools when the user asks. open_folder and launch_game accept only "
         "the listed aliases. launch_game stops llama-server first to free the GPU's "
         "6 GB VRAM for the game; Jarvis goes offline while the game runs. Saved "
@@ -325,6 +384,8 @@ def _resolve_handler(spec: ToolSpec, services: Any) -> Any:
         return partial(getattr(reminders_tools, spec.handler_name), store)
     if spec.module == "pdf":
         return getattr(pdf_tools, spec.handler_name)
+    if spec.module == "files":
+        return getattr(file_tools, spec.handler_name)
     raise ToolError(f"Tool module '{spec.module}' is not available.")
 
 

@@ -63,7 +63,9 @@ def test_build_system_prompt_lists_tools_and_vram_rule():
     for token in (
         "open_folder",
         "launch_app",
+        "close_app",
         "launch_game",
+        "copy_file",
         "remember_fact",
         "forget_fact",
         "set_reminder",

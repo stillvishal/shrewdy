@@ -130,6 +130,7 @@ def test_single_turn_sends_system_prompt_and_user_message():
     assert [tool["function"]["name"] for tool in client.calls[0]["tools"]] == [
         "open_folder",
         "launch_app",
+        "close_app",
         "launch_game",
         "remember_fact",
         "forget_fact",
@@ -138,6 +139,7 @@ def test_single_turn_sends_system_prompt_and_user_message():
         "cancel_reminder",
         "read_pdf_notes",
         "create_pdf",
+        "copy_file",
     ]
 
 

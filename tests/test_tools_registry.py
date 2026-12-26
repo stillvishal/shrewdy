@@ -12,6 +12,7 @@ def test_tool_definitions_expose_allowlists():
     assert [item["function"]["name"] for item in definitions] == [
         "open_folder",
         "launch_app",
+        "close_app",
         "launch_game",
         "remember_fact",
         "forget_fact",
@@ -20,6 +21,7 @@ def test_tool_definitions_expose_allowlists():
         "cancel_reminder",
         "read_pdf_notes",
         "create_pdf",
+        "copy_file",
     ]
     assert all(item["type"] == "function" for item in definitions)
 
@@ -80,6 +82,7 @@ def test_tool_prompt_mentions_tools_aliases_and_vram_rule():
         "cancel_reminder",
         "read_pdf_notes",
         "create_pdf",
+        "copy_file",
         "explicitly asks",
         "apex",
         "dota2",
@@ -106,6 +109,47 @@ def test_execute_tool_parses_json_arguments_and_calls_handler(monkeypatch):
     assert outcome.stops_server is False
     assert received == {"folder": "downloads"}
     assert json.loads(outcome.content) == {"status": "opened", "folder": "downloads"}
+
+
+def test_close_app_registered_with_clear_description_and_prompt():
+    by_name = {
+        item["function"]["name"]: item["function"]
+        for item in registry.tool_definitions()
+    }
+
+    close = by_name["close_app"]
+    description = close["description"]
+    assert "close, quit, exit, or kill a running app" in description
+    assert "do NOT use launch_app for closing" in description
+    parameters = close["parameters"]
+    assert parameters["required"] == ["app_name"]
+    assert parameters["properties"]["app_name"]["type"] == "string"
+    assert parameters["additionalProperties"] is False
+
+    prompt = registry.tool_prompt()
+    assert "close_app(app_name)" in prompt
+    assert "do NOT use launch_app for closing" in prompt
+
+
+def test_execute_close_app_calls_handler(monkeypatch):
+    received = {}
+
+    def fake_close_app(app_name):
+        received["app_name"] = app_name
+        return {"status": "closed", "app": app_name, "process": "Spotify.exe"}
+
+    monkeypatch.setattr(desktop, "close_app", fake_close_app)
+
+    outcome = registry.execute_tool("close_app", {"app_name": "Spotify"})
+
+    assert outcome.ok is True
+    assert outcome.stops_server is False
+    assert received == {"app_name": "Spotify"}
+    assert json.loads(outcome.content) == {
+        "status": "closed",
+        "app": "Spotify",
+        "process": "Spotify.exe",
+    }
 
 
 def test_execute_tool_accepts_dict_arguments(monkeypatch):

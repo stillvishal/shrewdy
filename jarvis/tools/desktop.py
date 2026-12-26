@@ -22,6 +22,34 @@ GAME_URIS: dict[str, str] = {
     "dota2": "steam://rungameid/570",
 }
 
+APP_PROCESS_NAMES: dict[str, str] = {
+    "chrome": "chrome.exe",
+    "google chrome": "chrome.exe",
+    "spotify": "Spotify.exe",
+    "firefox": "firefox.exe",
+    "edge": "msedge.exe",
+    "microsoft edge": "msedge.exe",
+    "discord": "Discord.exe",
+    "slack": "slack.exe",
+    "notepad": "notepad.exe",
+    "steam": "steam.exe",
+    "code": "Code.exe",
+    "vscode": "Code.exe",
+    "visual studio code": "Code.exe",
+    "teams": "ms-teams.exe",
+    "microsoft teams": "ms-teams.exe",
+    "explorer": "explorer.exe",
+    "file explorer": "explorer.exe",
+    "word": "WINWORD.EXE",
+    "excel": "EXCEL.EXE",
+    "powerpoint": "POWERPNT.EXE",
+    "obs": "obs64.exe",
+    "vlc": "vlc.exe",
+    "zoom": "Zoom.exe",
+    "telegram": "Telegram.exe",
+    "whatsapp": "WhatsApp.exe",
+}
+
 APPS_CACHE_FILENAME = "apps_cache.json"
 
 
@@ -281,6 +309,113 @@ def launch_app(app: str) -> dict[str, Any]:
         "path": resolved,
         "source": source,
     }
+
+
+def _is_safe_process_name(name: str) -> bool:
+    if not name or len(name) > 128:
+        return False
+    allowed = set(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ._-+"
+    )
+    return all(char in allowed for char in name)
+
+
+def _resolve_process_name(app: str) -> str:
+    key = app.strip().lower()
+    mapped = APP_PROCESS_NAMES.get(key)
+    if mapped:
+        return mapped
+
+    cached = _load_apps_cache().get(key)
+    if cached:
+        cached_path = Path(cached)
+        candidate = cached_path.name
+        if cached_path.suffix.lower() in {".lnk", ".url"}:
+            candidate = f"{cached_path.stem}.exe"
+        if _is_safe_process_name(candidate):
+            return candidate
+
+    executable = shutil.which(app.strip())
+    if executable:
+        candidate = Path(executable).name
+        if _is_safe_process_name(candidate):
+            return candidate
+
+    clean = app.strip()
+    if not _is_safe_process_name(clean):
+        raise ToolError(
+            f"Invalid app name '{app}' for close_app; use a simple app name or executable."
+        )
+    if _is_windows() and not clean.lower().endswith(".exe"):
+        clean = f"{clean}.exe"
+    return clean
+
+
+def _not_running_result(name: str, process: str, detail: str, returncode: int | None) -> dict[str, Any]:
+    return {
+        "status": "not_running",
+        "app": name,
+        "process": process,
+        "message": f"{name} ({process}) is not running.",
+        "returncode": returncode,
+        "detail": detail,
+    }
+
+
+def close_app(app_name: str) -> dict[str, Any]:
+    """Close, quit, exit, or kill a running desktop app by name."""
+    if not isinstance(app_name, str) or not app_name.strip():
+        raise ToolError("app_name must be a non-empty app name.")
+    name = app_name.strip()
+    process = _resolve_process_name(name)
+
+    if _is_windows():
+        command = ["taskkill", "/IM", process, "/F"]
+    else:
+        command = ["pkill", "-f", process]
+
+    try:
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ToolError(
+            f"Could not close app '{name}' ({process}): {exc}"
+        ) from exc
+
+    detail = (completed.stdout or completed.stderr or "").strip()
+    returncode = completed.returncode
+    if returncode == 0:
+        return {
+            "status": "closed",
+            "app": name,
+            "process": process,
+            "message": f"Closed {name} ({process}).",
+            "returncode": 0,
+            "detail": detail,
+        }
+
+    lowered = detail.lower()
+    not_running_tokens = (
+        "not found",
+        "no running instance",
+        "not running",
+        "no such process",
+    )
+    if (
+        (_is_windows() and returncode == 128)
+        or (not _is_windows() and returncode == 1)
+        or any(token in lowered for token in not_running_tokens)
+    ):
+        return _not_running_result(name, process, detail, returncode)
+
+    raise ToolError(
+        f"Could not close app '{name}' ({process}): "
+        f"{detail or f'{command[0]} exited with code {returncode}'}"
+    )
 
 
 def stop_llama_server(process_name: str | None = None) -> dict[str, Any]:

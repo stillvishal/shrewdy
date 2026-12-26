@@ -4,5 +4,11 @@ APScheduler>=3.10,<4
 PyMuPDF>=1.24
 fpdf2>=2.7
 sqlite-vec>=0.1
+openwakeword>=0.6
+faster-whisper>=1.0
+piper-tts>=1.2
+sounddevice>=0.4
+soundfile>=0.12
+numpy>=1.24
 win11toast; sys_platform == 'win32'
 pytest>=8.0

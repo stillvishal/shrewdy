@@ -9,6 +9,12 @@ DEFAULT_TIMEOUT = 60.0
 DEFAULT_LLAMA_PROCESS = "llama.exe"
 DEFAULT_DB_DIR_NAME = "Jarvis"
 DEFAULT_DB_FILENAME = "jarvis.db"
+DEFAULT_WAKE_WORD = "hey_jarvis"
+DEFAULT_WAKE_THRESHOLD = 0.5
+DEFAULT_STT_MODEL = "base.en"
+DEFAULT_PIPER_VOICE_NAME = "en_US-lessac-medium"
+DEFAULT_WAKE_SOUND_FILENAME = "wake.wav"
+VOICE_DIR = Path(__file__).resolve().parent.parent / "voices"
 
 
 def _is_windows() -> bool:
@@ -53,3 +59,37 @@ def get_timeout() -> float:
     except ValueError:
         return DEFAULT_TIMEOUT
     return value if value > 0 else DEFAULT_TIMEOUT
+
+
+def get_wake_word() -> str:
+    return os.environ.get("JARVIS_WAKE_WORD", DEFAULT_WAKE_WORD).strip() or DEFAULT_WAKE_WORD
+
+
+def get_wake_threshold() -> float:
+    raw = os.environ.get("JARVIS_WAKE_THRESHOLD", "").strip()
+    if not raw:
+        return DEFAULT_WAKE_THRESHOLD
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_WAKE_THRESHOLD
+    return value if 0.0 < value <= 1.0 else DEFAULT_WAKE_THRESHOLD
+
+
+def get_stt_model() -> str:
+    return os.environ.get("JARVIS_STT_MODEL", DEFAULT_STT_MODEL).strip() or DEFAULT_STT_MODEL
+
+
+def get_piper_voice_path() -> Path:
+    override = os.environ.get("JARVIS_PIPER_VOICE", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return VOICE_DIR / f"{DEFAULT_PIPER_VOICE_NAME}.onnx"
+
+
+def get_wake_sound_path() -> Path | None:
+    override = os.environ.get("JARVIS_WAKE_SOUND", "").strip()
+    if override:
+        return Path(override).expanduser()
+    default = VOICE_DIR / DEFAULT_WAKE_SOUND_FILENAME
+    return default if default.is_file() else None

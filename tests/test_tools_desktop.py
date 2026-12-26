@@ -432,6 +432,135 @@ def test_get_start_apps_handles_missing_powershell(monkeypatch):
     assert desktop._get_start_apps() == []
 
 
+def test_close_app_windows_maps_chrome_and_taskkills_without_shell(windows, run):
+    result = desktop.close_app("Chrome")
+
+    command, args, kwargs = run[0]
+    assert command == ["taskkill", "/IM", "chrome.exe", "/F"]
+    assert args == ()
+    assert kwargs.get("shell") is not True
+    assert result["status"] == "closed"
+    assert result["app"] == "Chrome"
+    assert result["process"] == "chrome.exe"
+    assert result["message"] == "Closed Chrome (chrome.exe)."
+    assert result["returncode"] == 0
+
+
+def test_close_app_maps_spotify_and_reports_not_running(windows, monkeypatch):
+    calls = []
+
+    def fake_run(command, *args, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(
+            returncode=128,
+            stdout="",
+            stderr='ERROR: The process "Spotify.exe" not found.',
+        )
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+
+    result = desktop.close_app("spotify")
+
+    assert calls == [["taskkill", "/IM", "Spotify.exe", "/F"]]
+    assert result["status"] == "not_running"
+    assert result["process"] == "Spotify.exe"
+    assert result["message"] == "spotify (Spotify.exe) is not running."
+    assert result["returncode"] == 128
+
+
+def test_close_app_uses_cache_then_executable_basename(windows, cache_file, monkeypatch):
+    cache_file.write_text(
+        json.dumps({"customapp": r"C:\Program Files\Custom\customapp.exe"}),
+        encoding="utf-8",
+    )
+    calls = []
+
+    def fake_run(command, *args, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(returncode=0, stdout="SUCCESS", stderr="")
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+
+    result = desktop.close_app("customapp")
+
+    assert calls == [["taskkill", "/IM", "customapp.exe", "/F"]]
+    assert result["status"] == "closed"
+    assert result["process"] == "customapp.exe"
+
+
+def test_close_app_unknown_name_appends_exe_on_windows(windows, monkeypatch):
+    monkeypatch.setattr(desktop, "_load_apps_cache", lambda: {})
+    monkeypatch.setattr(desktop.shutil, "which", lambda _app: None)
+    calls = []
+
+    def fake_run(command, *args, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(returncode=0, stdout="SUCCESS", stderr="")
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+
+    result = desktop.close_app("  MyApp  ")
+
+    assert calls == [["taskkill", "/IM", "MyApp.exe", "/F"]]
+    assert result["app"] == "MyApp"
+    assert result["process"] == "MyApp.exe"
+
+
+@pytest.mark.parametrize("value", ["", "   ", None, 3])
+def test_close_app_invalid_value_raises_without_running(windows, run, value):
+    with pytest.raises(ToolError, match="non-empty app name"):
+        desktop.close_app(value)
+
+    assert run == []
+
+
+@pytest.mark.parametrize("value", ["chrome & calc", "chrome; rm -rf /", "*", "../evil.exe"])
+def test_close_app_rejects_unsafe_process_names(windows, run, value):
+    with pytest.raises(ToolError, match="Invalid app name"):
+        desktop.close_app(value)
+
+    assert run == []
+
+
+def test_close_app_oserror_wrapped_as_tool_error(windows, monkeypatch):
+    def fake_run(command, *args, **kwargs):
+        raise FileNotFoundError("taskkill not found")
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+
+    with pytest.raises(ToolError, match="Could not close app 'spotify' \\(Spotify.exe\\)"):
+        desktop.close_app("spotify")
+
+
+def test_close_app_unexpected_taskkill_failure_raises(windows, monkeypatch):
+    def fake_run(command, *args, **kwargs):
+        return SimpleNamespace(returncode=5, stdout="", stderr="Access is denied.")
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+
+    with pytest.raises(ToolError, match="Access is denied"):
+        desktop.close_app("spotify")
+
+
+def test_close_app_linux_uses_pkill(linux, run):
+    result = desktop.close_app("spotify")
+
+    assert run[0][0] == ["pkill", "-f", "Spotify.exe"]
+    assert result["status"] == "closed"
+
+
+def test_close_app_linux_pkill_not_found_reports_not_running(linux, monkeypatch):
+    def fake_run(command, *args, **kwargs):
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+
+    result = desktop.close_app("chrome")
+
+    assert result["status"] == "not_running"
+    assert result["process"] == "chrome.exe"
+
+
 @pytest.mark.parametrize(
     ("game", "uri"),
     [

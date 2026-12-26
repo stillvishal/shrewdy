@@ -46,3 +46,29 @@ def test_start_script_waits_and_stops_llama_service_after_jarvis_exits():
     stop_index = script.index("llama service stop")
 
     assert wait_index < python_index < stop_index
+
+
+def test_start_script_prefers_dedicated_voice_env_and_launches_unified_mode():
+    script = read_script()
+
+    assert (
+        r'set "JARVIS_PYTHON=C:\Users\Vishal\.jarvis-venv-win\Scripts\python.exe"'
+        in script
+    )
+    assert '"%JARVIS_PYTHON%" -m jarvis --voice --stt-model small.en' in script
+    dedicated = script.index(r"C:\Users\Vishal\.jarvis-venv-win")
+    run_line = script.index("-m jarvis --voice --stt-model small.en")
+    assert dedicated < run_line
+    assert "start-jarvis-voice.bat" not in script
+    assert not (SCRIPT.parent / "start-jarvis-voice.bat").exists()
+
+
+def test_start_script_checks_llama_health_before_starting_server():
+    script = read_script()
+
+    assert "http://127.0.0.1:9931/health" in script
+    assert "if errorlevel 1 (" in script
+    health_index = script.index("http://127.0.0.1:9931/health")
+    start_index = script.index('start "Jarvis llama-server"')
+    assert health_index < start_index
+    assert script.index('pushd "%~dp0.."') < health_index
