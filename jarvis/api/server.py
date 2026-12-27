@@ -41,6 +41,7 @@ from ..config import (
     get_piper_voice_path,
     get_stt_model,
     get_timeout,
+    get_uploads_dir,
     get_wake_threshold,
     get_wake_word,
 )
@@ -58,7 +59,7 @@ run_turn = _imported_run_turn
 create_voice_loop = _imported_create_voice_loop
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
-UPLOAD_DIR = Path(tempfile.gettempdir()) / "jarvis-uploads"
+UPLOAD_DIR = get_uploads_dir()
 MAX_ATTACHMENT_CHARS = 20000
 TEXT_EXTENSIONS = {
     ".txt",
@@ -325,10 +326,12 @@ def _ocr_model_dir() -> Path:
 
 
 def _get_ocr_reader() -> Any:
-    """Lazily build a CPU-only EasyOCR reader (RTX 4050 stays free for Qwen).
+    """Lazily build a CPU-only EasyOCR reader on the first OCR request.
 
-    Model downloads are disabled: a missing EasyOCR install/model must never
-    block an upload while it fetches hundreds of MB from the network.
+    Neither module import nor FastAPI startup touches EasyOCR/PyTorch, so the
+    desktop server boots quickly. Model downloads are disabled: a missing
+    EasyOCR install/model must never block an upload while it fetches hundreds
+    of MB from the network.
     """
     global _OCR_READER
     if _OCR_READER is not None:
@@ -547,7 +550,7 @@ class ServerState:
         self.lock = threading.Lock() if lock is None else lock
         self._health_checker = health_checker
         self._voice_loop_factory = voice_loop_factory
-        self.upload_dir = UPLOAD_DIR if upload_dir is None else Path(upload_dir)
+        self.upload_dir = get_uploads_dir() if upload_dir is None else Path(upload_dir)
         self.dictation = DictationController(
             thread_factory=dictation_thread_factory
         )

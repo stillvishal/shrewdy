@@ -7,3 +7,8 @@ apps_cache.json
 .venv-win/
 *:Zone.Identifier
 voices/*.onnx
+# Build artifacts & caches
+build/
+dist/
+__pycache__/
+*.pyc

@@ -8,7 +8,9 @@ and is shut down cleanly when the native window closes.
 from __future__ import annotations
 
 import os
+import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -25,14 +27,25 @@ if str(PROJECT_ROOT) not in sys.path:
 import requests
 import uvicorn
 
+from jarvis.config import get_data_dir, is_frozen
+
 HOST = "127.0.0.1"
 WINDOW_TITLE = "Jarvis"
 WINDOW_WIDTH = 1100
 WINDOW_HEIGHT = 740
-READY_TIMEOUT = 20.0
+READY_TIMEOUT = 60.0
+READY_REQUEST_TIMEOUT = 5.0
+LLAMA_HOST = "127.0.0.1"
+LLAMA_PORT = 9931
+LLAMA_START_TIMEOUT = 0.5
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
 # Lazily imported; tests can replace this module attribute with a fake.
 webview: Any = None
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
 
 
 def get_log_path() -> Path:
@@ -40,6 +53,8 @@ def get_log_path() -> Path:
     override = os.environ.get("JARVIS_GUI_LOG", "").strip()
     if override:
         return Path(override).expanduser()
+    if is_frozen():
+        return get_data_dir() / "jarvis-gui.log"
     temp_dir = os.environ.get("TEMP") or os.environ.get("TMP") or tempfile.gettempdir()
     return Path(temp_dir) / "jarvis-gui.log"
 
@@ -76,6 +91,167 @@ def configure_streams(log_path: Path | str | None = None) -> Path | None:
     return path
 
 
+def is_port_listening(
+    host: str = LLAMA_HOST,
+    port: int = LLAMA_PORT,
+    *,
+    timeout: float = LLAMA_START_TIMEOUT,
+) -> bool:
+    """Return True if a TCP listener accepts connections on host:port."""
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def find_llama_command() -> list[str] | None:
+    """Resolve the llama-server CLI, preferring llama-server over llama serve."""
+    server_exe = shutil.which("llama-server")
+    if server_exe:
+        return [server_exe]
+    llama_exe = shutil.which("llama")
+    if llama_exe:
+        return [llama_exe, "serve"]
+    return None
+
+
+def maybe_start_llama_server(*, log_path: Path | str | None = None) -> Any:
+    """Start llama-server in the background when no server is listening.
+
+    Returns the spawned process handle, or None when an existing server is
+    already listening or startup was skipped/failed. Never raises and never
+    waits for the model to finish loading.
+    """
+    if is_port_listening():
+        log_message(
+            f"llama-server: port {LLAMA_PORT} is already listening; skipped "
+            "auto-start.",
+            log_path=log_path,
+        )
+        return None
+
+    raw_model_path = os.environ.get("JARVIS_MODEL_PATH", "").strip()
+    if not raw_model_path:
+        log_message(
+            "Warning: JARVIS_MODEL_PATH is not set; skipped llama-server "
+            "auto-start. The GUI will open with llama-server offline.",
+            log_path=log_path,
+        )
+        return None
+
+    model_path = Path(raw_model_path.strip('"')).expanduser()
+    if not model_path.is_file():
+        log_message(
+            "Warning: JARVIS_MODEL_PATH does not point to an existing file "
+            f"({model_path}); skipped llama-server auto-start. The GUI will "
+            "open with llama-server offline.",
+            log_path=log_path,
+        )
+        return None
+
+    command = find_llama_command()
+    if not command:
+        log_message(
+            "Warning: llama-server (or llama serve) was not found on PATH; "
+            "skipped auto-start. The GUI will open with llama-server offline.",
+            log_path=log_path,
+        )
+        return None
+
+    args = [
+        *command,
+        "-m",
+        str(model_path),
+        "--port",
+        str(LLAMA_PORT),
+        "--host",
+        "0.0.0.0",
+        "--jinja",
+        "-ngl",
+        "99",
+        "-fa",
+        "on",
+        "-c",
+        "8192",
+    ]
+    kwargs: dict[str, Any] = {
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "stdin": subprocess.DEVNULL,
+    }
+    if _is_windows():
+        kwargs["creationflags"] = getattr(
+            subprocess, "CREATE_NO_WINDOW", CREATE_NO_WINDOW
+        )
+    try:
+        process = subprocess.Popen(args, **kwargs)
+    except Exception as exc:
+        log_message(
+            f"Warning: Could not start llama-server ({exc}); the GUI will open "
+            "with llama-server offline.",
+            log_path=log_path,
+        )
+        return None
+    pid = getattr(process, "pid", None)
+    log_message(
+        f"llama-server: started in background (pid={pid}) with model "
+        f"{model_path}.",
+        log_path=log_path,
+    )
+    return process
+
+
+def stop_llama_server(process: Any, *, timeout: float = 5.0) -> None:
+    """Terminate a llama-server process tree spawned by this launcher."""
+    if process is None:
+        return
+    poll = getattr(process, "poll", None)
+    if callable(poll):
+        try:
+            if poll() is not None:
+                return
+        except Exception:
+            pass
+    if _is_windows():
+        pid = getattr(process, "pid", None)
+        if pid is not None:
+            try:
+                completed = subprocess.run(
+                    ["taskkill", "/PID", str(pid), "/T", "/F"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+            except Exception:
+                completed = None
+            else:
+                if completed is None or int(getattr(completed, "returncode", 0)) == 0:
+                    return
+    terminate = getattr(process, "terminate", None)
+    if callable(terminate):
+        try:
+            terminate()
+        except Exception:
+            pass
+    wait = getattr(process, "wait", None)
+    if callable(wait):
+        try:
+            wait(timeout=timeout)
+        except TypeError:
+            try:
+                wait()
+            except Exception:
+                pass
+        except Exception:
+            kill = getattr(process, "kill", None)
+            if callable(kill):
+                try:
+                    kill()
+                except Exception:
+                    pass
+
+
 def find_free_port(host: str = HOST) -> int:
     """Reserve and return an available TCP port on the loopback interface."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -88,11 +264,19 @@ def wait_for_server(
     *,
     timeout: float = READY_TIMEOUT,
     poll_interval: float = 0.1,
+    request_timeout: float = READY_REQUEST_TIMEOUT,
     clock: Callable[[], float] | None = None,
     sleep: Callable[[float], None] | None = None,
     getter: Callable[..., Any] | None = None,
 ) -> bool:
-    """Poll ``<url>/health`` until it responds OK or the timeout expires."""
+    """Poll ``<url>/health`` until it returns HTTP 200 or the timeout expires.
+
+    Any HTTP 200 means the local Jarvis server is ready; the JSON body (for
+    example ``"llama_server": false``) is intentionally not inspected. The
+    per-request timeout is comfortably longer than the health endpoint's own
+    llama-server probe so an offline model server cannot make every readiness
+    probe time out.
+    """
     root = url.rstrip("/")
     health_url = root if root.endswith("/health") else f"{root}/health"
     now = time.monotonic if clock is None else clock
@@ -101,9 +285,9 @@ def wait_for_server(
     deadline = now() + max(0.0, float(timeout))
     while True:
         try:
-            response = get(health_url, timeout=0.5)
+            response = get(health_url, timeout=request_timeout)
             status_code = int(getattr(response, "status_code", 0))
-            if 200 <= status_code < 400:
+            if status_code == 200:
                 return True
         except Exception:
             pass
@@ -212,6 +396,7 @@ def main() -> int:
     configure_streams()
     server = None
     thread = None
+    llama_process = None
     try:
         server, thread, url = start_server()
         if not wait_for_server(url):
@@ -222,6 +407,7 @@ def main() -> int:
             print(message, file=sys.stderr, flush=True)
             log_message(message)
             return 1
+        llama_process = maybe_start_llama_server()
         launch_window(url)
         return 0
     except Exception as exc:
@@ -231,6 +417,8 @@ def main() -> int:
         log_message(message)
         return 1
     finally:
+        if llama_process is not None:
+            stop_llama_server(llama_process)
         if server is not None and thread is not None:
             stop_server(server, thread)
 

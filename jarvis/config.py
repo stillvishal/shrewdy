@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import sys
+import tempfile
 from pathlib import Path
 
 DEFAULT_BASE_URL = "http://127.0.0.1:9931"
@@ -21,10 +23,24 @@ def _is_windows() -> bool:
     return os.name == "nt"
 
 
-def get_db_path() -> Path:
-    override = os.environ.get("JARVIS_DB_PATH", "").strip()
-    if override:
-        return Path(override).expanduser()
+def is_frozen() -> bool:
+    """Return True when running inside a PyInstaller executable."""
+    return bool(getattr(sys, "frozen", False))
+
+
+def _windows_roaming_base() -> Path:
+    base = os.environ.get("APPDATA", "").strip()
+    if base:
+        return Path(base).expanduser()
+    return Path.home() / "AppData" / "Roaming"
+
+
+def get_data_dir() -> Path:
+    """Return the default mutable data directory for Jarvis."""
+    if is_frozen():
+        data_dir = _windows_roaming_base() / DEFAULT_DB_DIR_NAME
+        data_dir.mkdir(parents=True, exist_ok=True)
+        return data_dir
     if _is_windows():
         base = os.environ.get("LOCALAPPDATA", "").strip()
         root = Path(base).expanduser() if base else Path.home() / "AppData" / "Local"
@@ -35,7 +51,21 @@ def get_db_path() -> Path:
             if base
             else Path.home() / ".local" / "share"
         )
-    return root / DEFAULT_DB_DIR_NAME / DEFAULT_DB_FILENAME
+    return root / DEFAULT_DB_DIR_NAME
+
+
+def get_uploads_dir() -> Path:
+    """Return the directory for saved chat attachments."""
+    if is_frozen():
+        return get_data_dir() / "uploads"
+    return Path(tempfile.gettempdir()) / "jarvis-uploads"
+
+
+def get_db_path() -> Path:
+    override = os.environ.get("JARVIS_DB_PATH", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return get_data_dir() / DEFAULT_DB_FILENAME
 
 
 def get_llama_process() -> str:

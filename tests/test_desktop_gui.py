@@ -35,9 +35,9 @@ def test_wait_for_server_polls_until_health_succeeds_without_real_sleep():
         is True
     )
     assert calls == [
-        ("http://127.0.0.1:9999/health", 0.5),
-        ("http://127.0.0.1:9999/health", 0.5),
-        ("http://127.0.0.1:9999/health", 0.5),
+        ("http://127.0.0.1:9999/health", desktop.READY_REQUEST_TIMEOUT),
+        ("http://127.0.0.1:9999/health", desktop.READY_REQUEST_TIMEOUT),
+        ("http://127.0.0.1:9999/health", desktop.READY_REQUEST_TIMEOUT),
     ]
     assert sleeps == [0.1, 0.1]
 
@@ -259,7 +259,8 @@ def test_wait_for_server_default_timeout_covers_slow_starts():
     import inspect
 
     default = inspect.signature(desktop.wait_for_server).parameters["timeout"].default
-    assert 15.0 <= default <= 20.0
+    assert default >= 60.0
+    assert desktop.READY_TIMEOUT >= 60.0
 
 
 def test_gui_launcher_script_uses_dedicated_env_and_launches_desktop_py():

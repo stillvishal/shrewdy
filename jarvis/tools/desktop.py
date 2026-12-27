@@ -9,7 +9,11 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from ..config import get_llama_process
+from ..config import (
+    get_data_dir,
+    get_llama_process,
+    is_frozen,
+)
 
 FOLDER_NAMES: dict[str, str] = {
     "desktop": "Desktop",
@@ -90,6 +94,8 @@ def _open_app_target(target: str) -> None:
 
 
 def _apps_cache_path() -> Path:
+    if is_frozen():
+        return get_data_dir() / APPS_CACHE_FILENAME
     return Path(__file__).resolve().parents[2] / APPS_CACHE_FILENAME
 
 

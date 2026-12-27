@@ -87,6 +87,50 @@ The script:
 
 Reminders are handled by the separate daemon; install its startup launcher once (`python -m jarvis.daemon --install-startup`) and it keeps running independently of this script.
 
+Before launching, point `JARVIS_MODEL_PATH` at your GGUF model file (the
+launcher expands it into the `llama serve -m` command; you can persist it with
+`setx JARVIS_MODEL_PATH "D:\models\Qwen3-4B-Q4_K_M.gguf"`):
+
+```bat
+set "JARVIS_MODEL_PATH=D:\models\Qwen3-4B-Q4_K_M.gguf"
+scripts\start-jarvis.bat
+```
+
+If `JARVIS_MODEL_PATH` is unset and no `llama-server` is already answering on
+`http://127.0.0.1:9931`, the launcher prints a hint and starts Jarvis against
+the existing server once one is available.
+
+### Windows packaging (PyInstaller + Inno Setup)
+
+The Windows build produces a windowed, per-user installer without changing the
+cross-platform source layout:
+
+```bat
+:: In the dedicated Windows environment:
+C:\Users\Vishal\.jarvis-venv-win\Scripts\python.exe -m pip install pyinstaller
+
+:: From the repository root:
+scripts\build-windows.bat
+iscc packaging\installer.iss
+```
+
+`scripts\build-windows.bat` runs PyInstaller against `packaging\Jarvis.spec`
+(`--onedir --windowed`, entry point `jarvis\desktop.py`) and creates
+`dist\Jarvis\Jarvis.exe` with the `jarvis\ui` static assets and default voice
+assets bundled. Large language models, databases, and EasyOCR cached weights
+are not bundled. The script prints the Inno Setup command; running
+`iscc packaging\installer.iss` with Inno Setup 6 on `PATH` packages
+`dist\Jarvis\` into `dist\JarvisSetup.exe`. The installer requires no admin
+rights (`PrivilegesRequired=lowest`), creates a Start Menu shortcut, offers an
+optional Desktop shortcut, and includes a clean uninstaller.
+
+The packaged executable still expects `llama-server` on port 9931; set
+`JARVIS_MODEL_PATH` for `scripts\start-jarvis.bat` (or start `llama-server`
+yourself with the RTX 4050 flags above) and keep the GGUF model outside the
+installer. When running frozen, mutable user data defaults to
+`%APPDATA%\Jarvis` (`jarvis.db`, logs, uploads; the directory is created on
+demand). Running from source keeps the existing platform data paths unchanged.
+
 ### Desktop GUI on Windows
 
 ```bat
