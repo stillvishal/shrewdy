@@ -504,6 +504,51 @@ class InlineDaemonThread:
         self.target()
 
 
+class StreamingFakeClient(FakeClient):
+    def __init__(self, outcomes, token_chunks=None):
+        super().__init__(outcomes)
+        self.token_chunks = (
+            None
+            if token_chunks is None
+            else [list(chunks) for chunks in token_chunks]
+        )
+
+    def stream_complete(
+        self,
+        messages,
+        *,
+        tools=None,
+        temperature=0.7,
+        enable_thinking=False,
+        on_token=None,
+    ):
+        self.calls.append(
+            {
+                "messages": copy.deepcopy(messages),
+                "tools": tools,
+                "temperature": temperature,
+                "enable_thinking": enable_thinking,
+            }
+        )
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        if self.token_chunks is not None:
+            chunks = self.token_chunks.pop(0)
+        else:
+            content = outcome.get("content")
+            chunks = []
+            if isinstance(content, str) and content:
+                chunks = [
+                    (" " if index else "") + word
+                    for index, word in enumerate(content.split(" "))
+                ]
+        if on_token is not None:
+            for chunk in chunks:
+                on_token(chunk)
+        return outcome
+
+
 class LockAwareClient(FakeClient):
     def __init__(self, outcomes, lock):
         super().__init__(outcomes)
@@ -881,6 +926,173 @@ def test_unified_typed_clear_and_think_commands_toggle_shared_state():
     assert [message["role"] for message in second_messages] == ["system", "user"]
     assert second_messages[1]["content"] == "second question"
     assert client.calls[1]["enable_thinking"] is True
+
+
+def test_unified_execute_turn_locked_streams_tokens_for_text_and_voice_turns():
+    streamed = []
+    outputs = []
+    speaker = ScriptedSpeaker()
+    client = StreamingFakeClient(
+        [
+            assistant("**Hello** there."),
+            assistant("**Spoken** reply."),
+        ]
+    )
+    loop = UnifiedVoiceLoop(
+        client,
+        detector=ScriptedDetector([]),
+        capture=ScriptedCapture([], []),
+        transcriber=ScriptedTranscriber([]),
+        speaker=speaker,
+        output_fn=outputs.append,
+        error_fn=lambda _msg: None,
+        input_fn=lambda _prompt: "exit",
+        thread_factory=lambda *, target, daemon=True: InlineDaemonThread(target, daemon),
+        stop_event=FakeStopEvent(),
+        lock=TrackingLock(),
+        chime_fn=lambda: None,
+        stream_fn=streamed.append,
+    )
+
+    with loop.lock:
+        loop._execute_turn_locked("hi", enable_thinking=False)
+        voice_start = len(streamed)
+        loop._execute_turn_locked(
+            "say something", enable_thinking=False, speak_sentences=True
+        )
+
+    assert streamed[:voice_start] == ["Jarvis: ", "Hello", " there.", "\n"]
+    assert streamed[voice_start:] == ["Jarvis: ", "Spoken", " reply.", "\n"]
+    # Streamed turns are not followed by a duplicate full "Jarvis: ..." block.
+    assert outputs == []
+    assert [message["content"] for message in loop.history] == [
+        "hi",
+        "Hello there.",
+        "say something",
+        "Spoken reply.",
+    ]
+    assert speaker.spoken == ["Spoken reply."]
+
+
+def test_unified_voice_turn_speaks_sentences_as_tokens_arrive_and_flushes_tail():
+    lock = TrackingLock()
+    events = []
+    outputs = []
+    speaker = ScriptedSpeaker()
+    original_speak = speaker.speak
+
+    def record_speak(text):
+        events.append(("speak", text, lock.depth))
+        return original_speak(text)
+
+    speaker.speak = record_speak
+
+    def stream_fn(chunk):
+        events.append(("stream", chunk, lock.depth))
+
+    tokens = [
+        "**First**",
+        " sentence.",
+        " Second",
+        " one!",
+        " tail",
+        " end",
+    ]
+    client = StreamingFakeClient(
+        [assistant("**First** sentence. Second one! tail end")],
+        token_chunks=[tokens],
+    )
+    loop = UnifiedVoiceLoop(
+        client,
+        detector=ScriptedDetector([]),
+        capture=ScriptedCapture([], []),
+        transcriber=ScriptedTranscriber([]),
+        speaker=speaker,
+        output_fn=outputs.append,
+        error_fn=lambda _msg: None,
+        input_fn=lambda _prompt: "exit",
+        thread_factory=lambda *, target, daemon=True: InlineDaemonThread(target, daemon),
+        stop_event=FakeStopEvent(),
+        lock=lock,
+        chime_fn=lambda: None,
+        stream_fn=stream_fn,
+    )
+
+    assert loop._handle_voice_transcript("talk to me") is True
+
+    assert speaker.spoken == ["First sentence.", "Second one!", "tail end"]
+    assert [event[1] for event in events if event[0] == "stream"] == [
+        "Jarvis: ",
+        "First",
+        " sentence.",
+        " Second",
+        " one!",
+        " tail",
+        " end",
+        "\n",
+    ]
+    first_speak_index = next(
+        index
+        for index, event in enumerate(events)
+        if event[0] == "speak" and event[1] == "First sentence."
+    )
+    second_token_index = next(
+        index
+        for index, event in enumerate(events)
+        if event[0] == "stream" and event[1] == " Second"
+    )
+    assert first_speak_index < second_token_index
+    last_speak_index = next(
+        index
+        for index, event in enumerate(events)
+        if event[0] == "speak" and event[1] == "tail end"
+    )
+    newline_index = next(
+        index
+        for index, event in enumerate(events)
+        if event[0] == "stream" and event[1] == "\n"
+    )
+    assert last_speak_index < newline_index
+    # Streaming tokens and per-sentence speech all happen while holding the lock.
+    assert all(event[2] == 1 for event in events)
+    assert "You (voice): talk to me" in outputs
+    assert "Jarvis: **First** sentence. Second one! tail end" not in outputs
+    assert loop.history[-1]["content"] == "First sentence. Second one! tail end"
+
+
+def test_unified_typed_streaming_turn_never_speaks():
+    streamed = []
+    outputs = []
+    speaker = ScriptedSpeaker()
+    client = StreamingFakeClient([assistant("Hello there. General Kenobi!")])
+    inputs = iter(["hi", "exit"])
+    loop = UnifiedVoiceLoop(
+        client,
+        detector=ScriptedDetector([]),
+        capture=ScriptedCapture([], []),
+        transcriber=ScriptedTranscriber([]),
+        speaker=speaker,
+        output_fn=outputs.append,
+        error_fn=lambda _msg: None,
+        input_fn=lambda _prompt: next(inputs),
+        thread_factory=lambda *, target, daemon=True: InlineDaemonThread(target, daemon),
+        stop_event=FakeStopEvent(),
+        lock=TrackingLock(),
+        chime_fn=lambda: None,
+        stream_fn=streamed.append,
+    )
+
+    assert loop._text_loop() == 0
+    assert streamed == [
+        "Jarvis: ",
+        "Hello",
+        " there.",
+        " General",
+        " Kenobi!",
+        "\n",
+    ]
+    assert speaker.spoken == []
+    assert "Jarvis: Hello there. General Kenobi!" not in outputs
 
 
 def test_play_chime_uses_soft_sounddevice_tone_on_windows(monkeypatch):

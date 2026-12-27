@@ -5,3 +5,5 @@ __pycache__/
 .venv-win/
 apps_cache.json
 .venv-win/
+*:Zone.Identifier
+voices/*.onnx

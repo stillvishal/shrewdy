@@ -8,7 +8,7 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
-from ..cli import CLEAR_COMMANDS, EXIT_COMMANDS, run_turn
+from ..cli import CLEAR_COMMANDS, EXIT_COMMANDS, run_turn, strip_markdown
 from ..client import JarvisError
 from ..config import (
     get_wake_sound_path,
@@ -223,6 +223,24 @@ def _default_thread_factory(*, target: Callable[[], None], daemon: bool = True) 
     return threading.Thread(target=target, daemon=daemon, name="jarvis-wakeword")
 
 
+def _print_stream_chunk(chunk: str) -> None:
+    print(chunk, end="", flush=True)
+
+
+SENTENCE_BOUNDARIES = ".!?\n"
+
+
+def _extract_sentences(text: str) -> tuple[list[str], str]:
+    """Split text into completed sentences and return the trailing buffer."""
+    sentences: list[str] = []
+    start = 0
+    for index, character in enumerate(text):
+        if character in SENTENCE_BOUNDARIES:
+            sentences.append(text[start : index + 1])
+            start = index + 1
+    return sentences, text[start:]
+
+
 class VoiceLoop:
     """Coordinate wake-word detection, mic capture, STT, turn handler, and TTS."""
 
@@ -357,6 +375,7 @@ class UnifiedVoiceLoop(VoiceLoop):
         stop_event: Any = None,
         lock: Any = None,
         chime_fn: Callable[[], None] | None = None,
+        stream_fn: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(
             client,
@@ -376,10 +395,95 @@ class UnifiedVoiceLoop(VoiceLoop):
         self.stop_event = threading.Event() if stop_event is None else stop_event
         self.lock = threading.Lock() if lock is None else lock
         self.chime_fn = play_chime if chime_fn is None else chime_fn
+        self.stream_fn = (
+            _print_stream_chunk if stream_fn is None else stream_fn
+        )
         self.thinking_mode = False
+        self._listener_thread: Any = None
 
-    def _execute_turn_locked(self, text: str, *, enable_thinking: bool) -> Any:
+    def start_listener(self) -> None:
+        """Open the microphone and start only the background wake-word listener."""
+        clear = getattr(self.stop_event, "clear", None)
+        if callable(clear):
+            clear()
+        try:
+            open_fn = getattr(self.capture, "open", None)
+            if callable(open_fn):
+                open_fn()
+        except VoiceError:
+            self._close_capture()
+            raise
+        except Exception as exc:
+            self._close_capture()
+            raise VoiceError(f"Could not start voice listener: {exc}") from exc
+        try:
+            thread = self.thread_factory(target=self._wake_loop, daemon=True)
+            thread.start()
+        except VoiceError:
+            self._close_capture()
+            raise
+        except Exception as exc:
+            self._close_capture()
+            raise VoiceError(f"Could not start voice listener: {exc}") from exc
+        self._listener_thread = thread
+
+    def stop_listener(self, *, timeout: float = 1.0) -> None:
+        """Stop the background wake-word listener and release the microphone."""
+        self.stop_event.set()
+        self._close_capture()
+        thread = self._listener_thread
+        self._listener_thread = None
+        if thread is None or thread is threading.current_thread():
+            return
+        join = getattr(thread, "join", None)
+        if callable(join):
+            try:
+                join(timeout=timeout)
+            except (RuntimeError, TypeError):
+                pass
+
+    def _execute_turn_locked(
+        self,
+        text: str,
+        *,
+        enable_thinking: bool,
+        speak_sentences: bool = False,
+    ) -> Any:
         """Run one turn while the caller holds ``self.lock``."""
+        printed_prefix = False
+        streamed_any = False
+        sentence_buffer = ""
+        speech_error: VoiceError | None = None
+
+        def speak_sentence(sentence: str) -> None:
+            nonlocal speech_error
+            if not speak_sentences or speech_error is not None:
+                return
+            cleaned_sentence = strip_markdown(sentence).strip()
+            if not cleaned_sentence:
+                return
+            try:
+                self.speaker.speak(cleaned_sentence)
+            except VoiceError as exc:
+                speech_error = exc
+
+        def on_token(chunk: str) -> None:
+            nonlocal printed_prefix, streamed_any, sentence_buffer
+            if not isinstance(chunk, str):
+                return
+            streamed_any = True
+            cleaned = strip_markdown(chunk)
+            if cleaned:
+                if not printed_prefix:
+                    self.stream_fn("Jarvis: ")
+                    printed_prefix = True
+                self.stream_fn(cleaned)
+            if speak_sentences:
+                sentence_buffer += chunk
+                sentences, sentence_buffer = _extract_sentences(sentence_buffer)
+                for sentence in sentences:
+                    speak_sentence(sentence)
+
         try:
             result = run_turn(
                 self.client,
@@ -387,18 +491,35 @@ class UnifiedVoiceLoop(VoiceLoop):
                 text,
                 services=self.services,
                 enable_thinking=enable_thinking,
+                on_token=on_token,
                 on_tool=self.output_fn,
             )
         except JarvisError as exc:
+            if printed_prefix:
+                self.stream_fn("\n")
             self.error_fn(f"Error: {exc}")
             return None
-        self.output_fn(f"Jarvis: {result.reply}")
+
+        if speak_sentences:
+            if streamed_any:
+                if sentence_buffer:
+                    speak_sentence(sentence_buffer)
+                    sentence_buffer = ""
+            else:
+                speak_sentence(result.reply)
+        reply = strip_markdown(result.reply)
+        if printed_prefix:
+            self.stream_fn("\n")
+        else:
+            self.output_fn(f"Jarvis: {reply}")
         self.history.extend(
             [
                 {"role": "user", "content": text},
-                {"role": "assistant", "content": result.reply},
+                {"role": "assistant", "content": reply},
             ]
         )
+        if speech_error is not None:
+            raise speech_error
         return result
 
     def _handle_voice_transcript(self, text: str) -> bool:
@@ -416,15 +537,17 @@ class UnifiedVoiceLoop(VoiceLoop):
                 enable_thinking = should_enable_thinking(text)
                 if enable_thinking:
                     self.output_fn("[auto-think]")
-            result = self._execute_turn_locked(text, enable_thinking=enable_thinking)
+            try:
+                result = self._execute_turn_locked(
+                    text,
+                    enable_thinking=enable_thinking,
+                    speak_sentences=True,
+                )
+            except VoiceError as exc:
+                self.error_fn(f"Error: {exc}")
+                return False
         if result is None:
             return True
-        try:
-            self.speaker.speak(result.reply)
-        except VoiceError as exc:
-            with self.lock:
-                self.error_fn(f"Error: {exc}")
-            return False
         if result.offline:
             self.stop_event.set()
             return False
@@ -541,19 +664,10 @@ class UnifiedVoiceLoop(VoiceLoop):
                 "'/think' to toggle thinking mode."
             )
         try:
-            open_fn = getattr(self.capture, "open", None)
-            if callable(open_fn):
-                open_fn()
-            thread = self.thread_factory(target=self._wake_loop, daemon=True)
-            thread.start()
+            self.start_listener()
         except VoiceError as exc:
             with self.lock:
                 self.error_fn(f"Error: {exc}")
-            self._close_capture()
-            return 1
-        except Exception as exc:
-            with self.lock:
-                self.error_fn(f"Error: Could not start voice listener: {exc}")
             self._close_capture()
             return 1
         try:
@@ -563,8 +677,7 @@ class UnifiedVoiceLoop(VoiceLoop):
                 self.error_fn(f"Error: {exc}")
             return 1
         finally:
-            self.stop_event.set()
-            self._close_capture()
+            self.stop_listener()
 
 
 def create_voice_loop(
@@ -575,6 +688,7 @@ def create_voice_loop(
     wake_threshold: float | None = None,
     stt_model: str | None = None,
     piper_voice_path: str | None = None,
+    history: list[Message] | None = None,
     output_fn: Callable[[str], None] | None = None,
     error_fn: Callable[[str], None] | None = None,
     input_fn: Callable[[str], str] | None = None,
@@ -582,6 +696,7 @@ def create_voice_loop(
     stop_event: Any = None,
     lock: Any = None,
     chime_fn: Callable[[], None] | None = None,
+    stream_fn: Callable[[str], None] | None = None,
 ) -> UnifiedVoiceLoop:
     detector = WakeWordDetector(
         wake_word or get_wake_word(),
@@ -597,6 +712,7 @@ def create_voice_loop(
         transcriber=transcriber,
         speaker=speaker,
         services=services,
+        history=history,
         output_fn=output_fn,
         error_fn=error_fn,
         input_fn=input_fn,
@@ -604,6 +720,7 @@ def create_voice_loop(
         stop_event=stop_event,
         lock=lock,
         chime_fn=chime_fn,
+        stream_fn=stream_fn,
     )
 
 
@@ -615,6 +732,7 @@ def run_voice_cli(
     wake_threshold: float | None = None,
     stt_model: str | None = None,
     piper_voice_path: str | None = None,
+    history: list[Message] | None = None,
     output_fn: Callable[[str], None] | None = None,
     error_fn: Callable[[str], None] | None = None,
     input_fn: Callable[[str], str] | None = None,
@@ -622,6 +740,7 @@ def run_voice_cli(
     stop_event: Any = None,
     lock: Any = None,
     chime_fn: Callable[[], None] | None = None,
+    stream_fn: Callable[[str], None] | None = None,
 ) -> int:
     """Default entry point used by `python -m jarvis --voice`."""
     try:
@@ -632,6 +751,7 @@ def run_voice_cli(
             wake_threshold=wake_threshold,
             stt_model=stt_model,
             piper_voice_path=piper_voice_path,
+            history=history,
             output_fn=output_fn,
             error_fn=error_fn,
             input_fn=input_fn,
@@ -639,6 +759,7 @@ def run_voice_cli(
             stop_event=stop_event,
             lock=lock,
             chime_fn=chime_fn,
+            stream_fn=stream_fn,
         )
         return loop.run()
     except VoiceError as exc:

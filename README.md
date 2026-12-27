@@ -1,6 +1,6 @@
 # Jarvis
 
-Local AI assistant powered by `llama-server`. Phase 1 is a text CLI with a Jarvis persona and live date/time awareness; Phase 2 adds whitelisted desktop tools with tool calling and a VRAM safety switch for games; Phase 3 adds persistent facts in SQLite, one-off reminders delivered by a standalone daemon, and hybrid Qwen3 thinking (off by default, `/think` for reasoning); Phase 4 adds PDF reading/creation (`PyMuPDF`, `fpdf2`) and a local `sqlite-vec` RAG store for long PDFs and chat summaries; Phase 5 adds an opt-in, CPU-only unified text + hands-free voice interface (`openWakeWord` → `faster-whisper` → `Piper` TTS) in a single window while keeping the default text CLI unchanged.
+Local AI assistant powered by `llama-server`. Phase 1 is a text CLI with a Jarvis persona and live date/time awareness; Phase 2 adds whitelisted desktop tools with tool calling and a VRAM safety switch for games; Phase 3 adds persistent facts in SQLite, one-off reminders delivered by a standalone daemon, and hybrid Qwen3 thinking (off by default, `/think` for reasoning); Phase 4 adds PDF reading/creation (`PyMuPDF`, `fpdf2`) and a local `sqlite-vec` RAG store for long PDFs and chat summaries; Phase 5 adds an opt-in, CPU-only unified text + hands-free voice interface (`openWakeWord` → `faster-whisper` → `Piper` TTS) in a single window while keeping the default text CLI unchanged; Phase 7 adds a local FastAPI + pywebview dark-mode desktop GUI shell on top of the same backend.
 
 ## Prerequisites
 
@@ -38,7 +38,8 @@ C:\Users\Vishal\.jarvis-venv-win\Scripts\python.exe -m pip install -r requiremen
 Dependencies are declared in `pyproject.toml` and mirrored in `requirements.txt`:
 `requests`, `APScheduler>=3.10,<4`, `PyMuPDF`, `fpdf2`, `sqlite-vec`, the
 CPU voice packages `openwakeword`, `faster-whisper`, `piper-tts`, `sounddevice`,
-`soundfile`, `numpy`, plus `win11toast` on Windows and `pytest` for development. Run WSL
+`soundfile`, `numpy`, GUI packages `fastapi`, `uvicorn`, `pywebview`, plus
+`win11toast` on Windows and `pytest`/`httpx` for development. Run WSL
 commands and tests with `.venv/bin/python3`, for example
 `.venv/bin/python3 -m jarvis` and `.venv/bin/python3 -m pytest`.
 
@@ -85,6 +86,22 @@ The script:
 4. When Jarvis exits—normally or after `launch_game` exits the CLI—runs `llama service stop` so all VRAM is freed for gaming.
 
 Reminders are handled by the separate daemon; install its startup launcher once (`python -m jarvis.daemon --install-startup`) and it keeps running independently of this script.
+
+### Desktop GUI on Windows
+
+```bat
+scripts\start-jarvis-gui.bat
+```
+
+This launcher mirrors `start-jarvis.bat` (same dedicated Python environment,
+llama-server health check/startup flags, `pushd`/`popd`, and `llama service stop`
+on exit) and runs `jarvis\desktop.py`. The desktop shell starts the FastAPI
+backend (`jarvis.api.server:app`) with uvicorn on a free `127.0.0.1` port in a
+background daemon thread, waits for `/health`, then opens a native pywebview
+window titled `Jarvis` (1100×740). Chat replies stream token-by-token over SSE,
+the header shows llama-server status and toggles the background wake-word
+listener, and a collapsible drawer lists pending reminders from `jarvis.db`.
+Closing the window shuts the uvicorn server down cleanly.
 
 ### Manual launch
 
@@ -174,7 +191,9 @@ same conversation history, SQLite memory, auto-think behavior, and
 `[tool: <name>]` logging; a lock serializes turns and terminal output so text and
 voice never interleave. Typed replies print in the terminal only (quiet), while
 voice-triggered replies are also spoken through Piper (Markdown stripped before
-synthesis). On Windows a wake chime plays via `sounddevice` right before
+synthesis). Both typed and voice turns stream reply tokens to the terminal as they
+arrive; voice turns speak each completed sentence as it streams and flush any
+trailing text when the turn ends. On Windows a wake chime plays via `sounddevice` right before
 `[listening...]`. If a custom wake sound is configured with `JARVIS_WAKE_SOUND` or
 `voices/wake.wav` exists, it is used (`.wav` via built-in `wave` + `numpy`, other
 formats such as `.mp3` via `soundfile`); otherwise a soft 250 ms 880 Hz sine chime at
@@ -193,6 +212,25 @@ Options (and matching env vars): `--wake-word` / `JARVIS_WAKE_WORD`,
 custom wake sound / `JARVIS_WAKE_SOUND` (default `voices/wake.wav` if present).
 A missing microphone, audio library, wake-word model, STT model, or Piper voice
 prints a clear `Error: ...` and exits gracefully instead of crashing.
+
+## Desktop GUI (Phase 7)
+
+The GUI frontend lives in `jarvis/ui/` (`index.html`, `styles.css`, `app.js`)
+and is served by the FastAPI backend alongside these endpoints:
+
+- `GET /health` — server status, llama-server reachability, and voice state.
+- `POST /chat/stream` — JSON `{"message": "...", "think": true|false|null}`
+  returning SSE events for tokens (`{"token": "..."}`), tool logs
+  (`{"tool": "[tool: name]"}`), and final completion
+  (`{"done": true, "reply": "..."}`). `think: null` uses the auto-think
+  heuristic.
+- `GET /voice/status`, `POST /voice/toggle` — inspect or toggle the background
+  `UnifiedVoiceLoop` wake-word listener. GUI and voice turns share one history,
+  services, and lock so they never interleave.
+- `GET /reminders` — pending reminders from `jarvis.db`.
+
+The backend can also be run directly for browser development with
+`C:\Users\Vishal\.jarvis-venv-win\Scripts\python.exe -m uvicorn jarvis.api.server:app --host 127.0.0.1 --port 8000`.
 
 ## Tools
 
