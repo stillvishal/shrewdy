@@ -75,6 +75,41 @@ def test_reasoning_keywords_enable_thinking(text):
     assert should_enable_thinking(text) is True
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "btree",
+        "quicksort",
+        "CAP theorem",
+        "what is a btree",
+        "hash table",
+        "dynamic programming",
+        "binary search",
+        "TCP protocol",
+    ],
+)
+def test_short_bare_technical_and_concept_queries_enable_thinking(text):
+    assert should_enable_thinking(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "banana",
+        "open chrome",
+        "remember the algorithm",
+        "list reminders",
+        "remind me to call mom at 5pm",
+        "create a pdf titled Notes",
+    ],
+)
+def test_technical_query_rule_does_not_break_simple_or_action_routing(text):
+    if text.startswith(("open", "create", "remind")):
+        assert should_enable_thinking(text) is True
+    else:
+        assert should_enable_thinking(text) is False
+
+
 def test_long_prompts_enable_thinking_at_word_threshold():
     seventeen_words = " ".join(["banana"] * 17)
     eighteen_words = " ".join(["banana"] * 18)

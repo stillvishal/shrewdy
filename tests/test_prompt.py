@@ -1,6 +1,11 @@
 from datetime import datetime
 
-from jarvis.prompt import PERSONA, build_messages, build_system_prompt
+from jarvis.prompt import (
+    CONCEPT_QUERY_RULE,
+    PERSONA,
+    build_messages,
+    build_system_prompt,
+)
 
 
 def test_build_system_prompt_includes_persona_and_formatted_time():
@@ -103,6 +108,26 @@ def test_build_system_prompt_requests_plain_text_without_markdown():
         "Do not use Markdown formatting such as **bold**, *italics*, "
         "backticks, or # headings."
     ) in prompt
+
+
+def test_build_system_prompt_handles_bare_concept_queries_and_keeps_tools():
+    prompt = build_system_prompt(datetime(2026, 12, 25, 12, 0))
+
+    assert CONCEPT_QUERY_RULE in prompt
+    for token in (
+        "btree",
+        "quicksort",
+        "CAP theorem",
+        "internal knowledge",
+        'do not require the word "explain"',
+        "I don't know",
+        "Keep tool calling unchanged",
+        "opening or closing apps",
+        "managing reminders",
+        "PDFs",
+        "remembering or forgetting facts",
+    ):
+        assert token in prompt
 
 
 def test_build_messages_passes_facts_into_system_prompt():

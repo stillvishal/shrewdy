@@ -27,6 +27,10 @@ class JarvisClient:
         self.model = model
         self.timeout = timeout
         self._session = session if session is not None else requests.Session()
+        # Populated from llama-server's final response/chunk when available so
+        # callers can display generation speed without re-parsing the stream.
+        self.last_timings: dict[str, Any] | None = None
+        self.last_usage: dict[str, Any] | None = None
 
     @property
     def chat_url(self) -> str:
@@ -42,6 +46,8 @@ class JarvisClient:
         stream: bool = False,
         on_token: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
+        self.last_timings = None
+        self.last_usage = None
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -52,6 +58,7 @@ class JarvisClient:
             payload["tools"] = tools
         if stream or on_token is not None:
             payload["stream"] = True
+            payload["stream_options"] = {"include_usage": True}
             return self._complete_streaming(payload, on_token)
 
         response = self._post(payload)
@@ -61,7 +68,18 @@ class JarvisClient:
             raise JarvisError(
                 "llama-server returned a response that was not valid JSON."
             ) from exc
+        self._record_metrics(data)
         return self._extract_message(data)
+
+    def _record_metrics(self, data: Any) -> None:
+        if not isinstance(data, dict):
+            return
+        timings = data.get("timings")
+        if isinstance(timings, dict) and timings:
+            self.last_timings = dict(timings)
+        usage = data.get("usage")
+        if isinstance(usage, dict) and usage:
+            self.last_usage = dict(usage)
 
     def stream_complete(
         self,
@@ -267,6 +285,7 @@ class JarvisClient:
                     "llama-server returned an unexpected response shape."
                 )
 
+            self._record_metrics(data)
             choices = data.get("choices")
             if choices is None:
                 if "error" in data:

@@ -4,6 +4,7 @@
   const chatEl = document.getElementById("chat");
   const emptyState = document.getElementById("empty-state");
   const composer = document.getElementById("composer");
+  const composerAvatar = document.getElementById("composer-avatar");
   const input = document.getElementById("message-input");
   const sendButton = document.getElementById("send-button");
   const thinkToggle = document.getElementById("think-toggle");
@@ -17,11 +18,58 @@
   const remindersRefresh = document.getElementById("reminders-refresh");
   const remindersClose = document.getElementById("reminders-close");
   const remindersCount = document.getElementById("reminders-count");
+  const fileInput = document.getElementById("file-input");
+  const attachButton = document.getElementById("attach-button");
+  const attachmentPreview = document.getElementById("attachment-preview");
+  const micButton = document.getElementById("mic-button");
+  const voiceStatus = document.getElementById("voice-status");
 
   let thinkEnabled = false;
   let streaming = false;
+  let recording = false;
+  let dictationBusy = false;
   let voiceActive = false;
   let remindersOpen = false;
+  let pendingFiles = [];
+  let nextFileId = 0;
+  let avatarState = "idle";
+  let avatarReplyTimer = null;
+
+  const AVATAR_STATES = [
+    "idle",
+    "typing",
+    "thinking",
+    "listening",
+    "replying",
+  ];
+
+  function setAvatarState(state) {
+    const nextState = AVATAR_STATES.includes(state) ? state : "idle";
+    if (!composerAvatar || nextState === avatarState) {
+      return;
+    }
+    avatarState = nextState;
+    for (const candidate of AVATAR_STATES) {
+      composerAvatar.classList.toggle(
+        `state-${candidate}`,
+        candidate === nextState
+      );
+    }
+  }
+
+  function clearAvatarReplyTimer() {
+    if (avatarReplyTimer !== null) {
+      clearTimeout(avatarReplyTimer);
+      avatarReplyTimer = null;
+    }
+  }
+
+  function updateAvatarTypingState() {
+    if (!composerAvatar || streaming || recording || dictationBusy) {
+      return;
+    }
+    setAvatarState(input.value.trim() ? "typing" : "idle");
+  }
 
   function stripMarkdown(text) {
     if (typeof text !== "string") {
@@ -70,15 +118,90 @@
     content.className = "message-content";
     content.textContent = text || "";
     bubble.appendChild(content);
+    if (options && options.attachments && options.attachments.length) {
+      const attachments = document.createElement("div");
+      attachments.className = "message-attachments";
+      for (const filename of options.attachments) {
+        const chip = document.createElement("span");
+        chip.className = "attachment-chip";
+        chip.textContent = filename;
+        attachments.appendChild(chip);
+      }
+      bubble.appendChild(attachments);
+    }
     if (options && options.toolLogs) {
       const logs = document.createElement("div");
       logs.className = "tool-logs";
       bubble.appendChild(logs);
     }
     row.appendChild(bubble);
+    let meta = null;
+    if (role === "assistant") {
+      meta = document.createElement("div");
+      meta.className = "message-meta";
+      meta.hidden = true;
+      row.appendChild(meta);
+    }
     chatEl.appendChild(row);
     scrollToBottom();
-    return { row, bubble, content };
+    return { row, bubble, content, meta, thoughtBadge: null, metricsPill: null };
+  }
+
+  function updateMessageMetaVisibility(message) {
+    if (!message || !message.meta) {
+      return;
+    }
+    message.meta.hidden = message.meta.childElementCount === 0;
+  }
+
+  function setMessageThinking(message, thinking) {
+    if (!message || !message.meta) {
+      return;
+    }
+    if (!thinking) {
+      if (message.thoughtBadge) {
+        message.thoughtBadge.remove();
+        message.thoughtBadge = null;
+      }
+      updateMessageMetaVisibility(message);
+      return;
+    }
+    if (!message.thoughtBadge) {
+      const badge = document.createElement("span");
+      badge.className = "thought-badge";
+      badge.textContent = "Thought";
+      badge.title = "Thinking mode was active for this reply";
+      message.meta.appendChild(badge);
+      message.thoughtBadge = badge;
+    }
+    updateMessageMetaVisibility(message);
+  }
+
+  function setMessageMetrics(message, metrics) {
+    if (!message || !message.meta || !metrics) {
+      return;
+    }
+    const tokS = Number(metrics.tok_s);
+    const tokenCountRaw = Number(metrics.tokens);
+    const parts = [];
+    if (Number.isFinite(tokS) && tokS > 0) {
+      parts.push(`${tokS.toFixed(1)} tok/s`);
+    }
+    if (Number.isFinite(tokenCountRaw) && tokenCountRaw > 0) {
+      const tokens = Math.round(tokenCountRaw);
+      parts.push(tokens === 1 ? "1 token" : `${tokens} tokens`);
+    }
+    if (!parts.length) {
+      return;
+    }
+    if (!message.metricsPill) {
+      const pill = document.createElement("span");
+      pill.className = "message-metrics";
+      message.meta.appendChild(pill);
+      message.metricsPill = pill;
+    }
+    message.metricsPill.textContent = parts.join(" · ");
+    updateMessageMetaVisibility(message);
   }
 
   function addToolLog(message, toolText) {
@@ -226,95 +349,238 @@
     }
   }
 
-  async function sendMessage() {
-    const messageText = input.value.trim();
-    if (!messageText || streaming) {
+  function renderAttachmentPreview() {
+    attachmentPreview.innerHTML = "";
+    if (!pendingFiles.length) {
+      attachmentPreview.hidden = true;
       return;
     }
+    attachmentPreview.hidden = false;
+    for (const item of pendingFiles) {
+      const chip = document.createElement("div");
+      chip.className = "attachment-preview-chip";
+
+      if (item.url) {
+        const image = document.createElement("img");
+        image.src = item.url;
+        image.alt = item.file.name;
+        chip.appendChild(image);
+      } else {
+        const badge = document.createElement("span");
+        badge.className = "attachment-file-icon";
+        const extension = item.file.name.includes(".")
+          ? item.file.name.split(".").pop().slice(0, 4).toUpperCase()
+          : "FILE";
+        badge.textContent = extension;
+        chip.appendChild(badge);
+      }
+
+      const name = document.createElement("span");
+      name.className = "attachment-name";
+      name.textContent = item.file.name;
+      chip.appendChild(name);
+
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "attachment-remove";
+      remove.setAttribute("aria-label", `Remove ${item.file.name}`);
+      remove.textContent = "×";
+      remove.addEventListener("click", () => removePendingFile(item.id));
+      chip.appendChild(remove);
+
+      attachmentPreview.appendChild(chip);
+    }
+  }
+
+  function addPendingFiles(fileList) {
+    const incoming = Array.from(fileList || []);
+    if (!incoming.length) {
+      return;
+    }
+    for (const file of incoming) {
+      const isImage = Boolean(file.type && file.type.startsWith("image/"));
+      const id = ++nextFileId;
+      pendingFiles.push({
+        id,
+        file,
+        url: isImage ? URL.createObjectURL(file) : null,
+      });
+    }
+    renderAttachmentPreview();
+  }
+
+  function removePendingFile(id) {
+    const index = pendingFiles.findIndex((item) => item.id === id);
+    if (index === -1) {
+      return;
+    }
+    const [removed] = pendingFiles.splice(index, 1);
+    if (removed.url) {
+      URL.revokeObjectURL(removed.url);
+    }
+    renderAttachmentPreview();
+  }
+
+  function clearPendingFiles() {
+    for (const item of pendingFiles) {
+      if (item.url) {
+        URL.revokeObjectURL(item.url);
+      }
+    }
+    pendingFiles = [];
+    renderAttachmentPreview();
+  }
+
+  async function readErrorDetail(response) {
+    let detail = `Request failed (${response.status})`;
+    try {
+      const body = await response.json();
+      if (body && body.detail) {
+        detail = String(body.detail);
+      }
+    } catch (_error) {
+      // Keep the HTTP status message.
+    }
+    return detail;
+  }
+
+  async function sendMessage() {
+    if (streaming || dictationBusy) {
+      return;
+    }
+    if (recording) {
+      await stopDictation(true);
+      return;
+    }
+    const messageText = input.value.trim();
+    const files = pendingFiles.map((item) => item.file);
+    if (!messageText && !files.length) {
+      return;
+    }
+    // Clear the composer attachment chips immediately on Send.
+    clearPendingFiles();
+    clearAvatarReplyTimer();
     streaming = true;
     sendButton.disabled = true;
+    micButton.disabled = true;
     input.value = "";
     resizeInput();
+    setAvatarState("thinking");
 
-    addMessage("user", messageText);
+    const usedUpload = files.length > 0;
+    const displayMessage =
+      messageText || (files.length ? "Please review the attached file(s)." : "");
+    addMessage("user", displayMessage, {
+      attachments: files.map((file) => file.name),
+    });
     const assistant = addMessage("assistant", "", { toolLogs: true });
     assistant.bubble.classList.add("streaming");
     let completed = false;
     let receivedText = false;
+    let replied = false;
 
     try {
-      const response = await fetch("/chat/stream", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: messageText,
-          think: thinkEnabled ? true : null,
-        }),
-      });
-
-      if (!response.ok || !response.body) {
-        let detail = `Request failed (${response.status})`;
-        try {
-          const body = await response.json();
-          if (body && body.detail) {
-            detail = String(body.detail);
-          }
-        } catch (_error) {
-          // Keep the HTTP status message.
+      if (files.length) {
+        const form = new FormData();
+        form.append("message", messageText);
+        for (const file of files) {
+          form.append("files", file, file.name);
         }
-        throw new Error(detail);
-      }
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) {
-          break;
+        const response = await fetch("/chat/upload", {
+          method: "POST",
+          body: form,
+        });
+        if (!response.ok) {
+          throw new Error(await readErrorDetail(response));
         }
-        buffer += decoder.decode(value, { stream: true });
-        let boundary = buffer.indexOf("\n\n");
-        while (boundary !== -1) {
-          const block = buffer.slice(0, boundary);
-          buffer = buffer.slice(boundary + 2);
-          boundary = buffer.indexOf("\n\n");
-          const event = parseSseBlock(block);
-          if (!event) {
-            continue;
-          }
-          if (typeof event.token === "string" && event.token) {
-            receivedText = true;
-            assistant.content.textContent += stripMarkdown(event.token);
-            scrollToBottom();
-          }
-          if (typeof event.tool === "string" && event.tool) {
-            addToolLog(assistant, event.tool);
-          }
-          if (event.done) {
-            completed = true;
-            if (typeof event.reply === "string" && event.reply) {
-              if (!receivedText) {
-                assistant.content.textContent = stripMarkdown(event.reply);
-              }
-            }
-            if (event.error) {
-              assistant.bubble.classList.add("error");
-              assistant.content.textContent = `Error: ${event.error}`;
-            }
-            assistant.bubble.classList.remove("streaming");
-            scrollToBottom();
-          }
+        const data = await response.json();
+        const reply = stripMarkdown(data.reply || "");
+        assistant.content.textContent = reply || "Done.";
+        if (data.meta) {
+          setMessageThinking(assistant, data.meta.thinking === true);
         }
-      }
-
-      if (!completed) {
-        if (!assistant.content.textContent) {
-          assistant.bubble.classList.add("error");
-          assistant.content.textContent = "Error: connection closed before completion.";
+        if (data.metrics) {
+          setMessageMetrics(assistant, data.metrics);
         }
         assistant.bubble.classList.remove("streaming");
+        replied = true;
+        setAvatarState("replying");
+        scrollToBottom();
+      } else {
+        const response = await fetch("/chat/stream", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            message: messageText,
+            think: thinkEnabled ? true : null,
+          }),
+        });
+
+        if (!response.ok || !response.body) {
+          throw new Error(await readErrorDetail(response));
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) {
+            break;
+          }
+          buffer += decoder.decode(value, { stream: true });
+          let boundary = buffer.indexOf("\n\n");
+          while (boundary !== -1) {
+            const block = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            boundary = buffer.indexOf("\n\n");
+            const event = parseSseBlock(block);
+            if (!event) {
+              continue;
+            }
+            if (event.type === "meta") {
+              setMessageThinking(assistant, event.thinking === true);
+            }
+            if (event.type === "metrics") {
+              setMessageMetrics(assistant, event);
+            }
+            if (typeof event.token === "string" && event.token) {
+              receivedText = true;
+              replied = true;
+              if (avatarState === "thinking") {
+                setAvatarState("replying");
+              }
+              assistant.content.textContent += stripMarkdown(event.token);
+              scrollToBottom();
+            }
+            if (typeof event.tool === "string" && event.tool) {
+              addToolLog(assistant, event.tool);
+            }
+            if (event.done) {
+              completed = true;
+              if (typeof event.reply === "string" && event.reply) {
+                if (!receivedText) {
+                  assistant.content.textContent = stripMarkdown(event.reply);
+                }
+              }
+              if (event.error) {
+                assistant.bubble.classList.add("error");
+                assistant.content.textContent = `Error: ${event.error}`;
+              }
+              assistant.bubble.classList.remove("streaming");
+              scrollToBottom();
+            }
+          }
+        }
+
+        if (!completed) {
+          if (!assistant.content.textContent) {
+            assistant.bubble.classList.add("error");
+            assistant.content.textContent = "Error: connection closed before completion.";
+          }
+          assistant.bubble.classList.remove("streaming");
+        }
       }
     } catch (error) {
       assistant.bubble.classList.add("error");
@@ -325,7 +591,140 @@
       assistant.bubble.classList.remove("streaming");
       streaming = false;
       sendButton.disabled = false;
+      micButton.disabled = false;
+      if (usedUpload && replied) {
+        setAvatarState("replying");
+        avatarReplyTimer = setTimeout(() => {
+          avatarReplyTimer = null;
+          updateAvatarTypingState();
+        }, 700);
+      } else {
+        updateAvatarTypingState();
+      }
       input.focus();
+    }
+  }
+
+  function setRecordingUi(state) {
+    micButton.classList.toggle("active", state !== "idle");
+    micButton.classList.toggle("listening", state === "listening");
+    micButton.classList.toggle("transcribing", state === "transcribing");
+    micButton.setAttribute("aria-pressed", String(state === "listening"));
+    if (state === "idle") {
+      voiceStatus.hidden = true;
+      voiceStatus.textContent = "";
+      micButton.title = "Start dictation";
+      micButton.setAttribute("aria-label", "Start dictation");
+      updateAvatarTypingState();
+      return;
+    }
+    if (state === "listening") {
+      const label = "Recording... click mic to stop";
+      voiceStatus.hidden = false;
+      voiceStatus.textContent = label;
+      micButton.title = label;
+      micButton.setAttribute("aria-label", "Stop recording");
+      setAvatarState("listening");
+      return;
+    }
+    const label = "Transcribing...";
+    voiceStatus.hidden = false;
+    voiceStatus.textContent = label;
+    micButton.title = label;
+    micButton.setAttribute("aria-label", label);
+    setAvatarState("thinking");
+  }
+
+  async function startDictation() {
+    if (recording || dictationBusy || streaming) {
+      return;
+    }
+    dictationBusy = true;
+    micButton.disabled = true;
+    try {
+      const response = await fetch("/voice/dictate/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      if (!response.ok) {
+        throw new Error(await readErrorDetail(response));
+      }
+      const data = await response.json();
+      recording = Boolean(data.recording ?? true);
+      setRecordingUi(recording ? "listening" : "idle");
+    } catch (error) {
+      recording = false;
+      setRecordingUi("idle");
+      const failure = addMessage(
+        "assistant",
+        `Voice error: ${error.message || error}`
+      );
+      failure.bubble.classList.add("error");
+    } finally {
+      dictationBusy = false;
+      micButton.disabled = false;
+    }
+  }
+
+  async function stopDictation(autoSend) {
+    if (!recording || dictationBusy) {
+      return;
+    }
+    dictationBusy = true;
+    micButton.disabled = true;
+    sendButton.disabled = true;
+    setRecordingUi("transcribing");
+    let transcript = "";
+    let failed = false;
+    try {
+      const response = await fetch("/voice/dictate/stop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      if (!response.ok) {
+        throw new Error(await readErrorDetail(response));
+      }
+      const data = await response.json();
+      transcript = (data.transcript || "").trim();
+      if (transcript) {
+        const existing = input.value;
+        if (existing.trim()) {
+          input.value = `${existing.replace(/\s+$/, "")} ${transcript}`;
+        } else {
+          input.value = transcript;
+        }
+        resizeInput();
+      }
+    } catch (error) {
+      failed = true;
+      const failure = addMessage(
+        "assistant",
+        `Voice error: ${error.message || error}`
+      );
+      failure.bubble.classList.add("error");
+    } finally {
+      recording = false;
+      dictationBusy = false;
+      setRecordingUi("idle");
+      micButton.disabled = false;
+      sendButton.disabled = false;
+      input.focus();
+    }
+    if (!failed && autoSend) {
+      await sendMessage();
+    }
+  }
+
+  function toggleDictation() {
+    if (dictationBusy || streaming) {
+      return;
+    }
+    if (recording) {
+      stopDictation(false);
+    } else {
+      startDictation();
     }
   }
 
@@ -355,7 +754,19 @@
     sendMessage();
   });
 
-  input.addEventListener("input", resizeInput);
+  attachButton.addEventListener("click", () => fileInput.click());
+  fileInput.addEventListener("change", () => {
+    addPendingFiles(fileInput.files);
+    fileInput.value = "";
+  });
+  micButton.addEventListener("click", toggleDictation);
+
+  input.addEventListener("input", () => {
+    resizeInput();
+    updateAvatarTypingState();
+  });
+  input.addEventListener("focus", updateAvatarTypingState);
+  input.addEventListener("blur", updateAvatarTypingState);
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();

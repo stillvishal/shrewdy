@@ -1,6 +1,6 @@
 # Jarvis
 
-Local AI assistant powered by `llama-server`. Phase 1 is a text CLI with a Jarvis persona and live date/time awareness; Phase 2 adds whitelisted desktop tools with tool calling and a VRAM safety switch for games; Phase 3 adds persistent facts in SQLite, one-off reminders delivered by a standalone daemon, and hybrid Qwen3 thinking (off by default, `/think` for reasoning); Phase 4 adds PDF reading/creation (`PyMuPDF`, `fpdf2`) and a local `sqlite-vec` RAG store for long PDFs and chat summaries; Phase 5 adds an opt-in, CPU-only unified text + hands-free voice interface (`openWakeWord` → `faster-whisper` → `Piper` TTS) in a single window while keeping the default text CLI unchanged; Phase 7 adds a local FastAPI + pywebview dark-mode desktop GUI shell on top of the same backend.
+Local AI assistant powered by `llama-server`. Phase 1 is a text CLI with a Jarvis persona and live date/time awareness; Phase 2 adds whitelisted desktop tools with tool calling and a VRAM safety switch for games; Phase 3 adds persistent facts in SQLite, one-off reminders delivered by a standalone daemon, and hybrid Qwen3 thinking (off by default, `/think` for reasoning); Phase 4 adds PDF reading/creation (`PyMuPDF`, `fpdf2`) and a local `sqlite-vec` RAG store for long PDFs and chat summaries; Phase 5 adds an opt-in, CPU-only unified text + hands-free voice interface (`openWakeWord` → `faster-whisper` → `Piper` TTS) in a single window while keeping the default text CLI unchanged; Phase 7 adds a local FastAPI + pywebview dark-mode desktop GUI shell on top of the same backend; Phase 8 adds an animated peeking composer persona to that GUI.
 
 ## Prerequisites
 
@@ -95,13 +95,42 @@ scripts\start-jarvis-gui.bat
 
 This launcher mirrors `start-jarvis.bat` (same dedicated Python environment,
 llama-server health check/startup flags, `pushd`/`popd`, and `llama service stop`
-on exit) and runs `jarvis\desktop.py`. The desktop shell starts the FastAPI
-backend (`jarvis.api.server:app`) with uvicorn on a free `127.0.0.1` port in a
-background daemon thread, waits for `/health`, then opens a native pywebview
-window titled `Jarvis` (1100×740). Chat replies stream token-by-token over SSE,
-the header shows llama-server status and toggles the background wake-word
-listener, and a collapsible drawer lists pending reminders from `jarvis.db`.
-Closing the window shuts the uvicorn server down cleanly.
+on exit) and runs `jarvis\desktop.py` using windowless `pythonw.exe` with the
+launcher and `llama serve` started hidden, so no console window stays on screen.
+The desktop shell starts the FastAPI backend (`jarvis.api.server:app`) with
+uvicorn on a free `127.0.0.1` port in a background daemon thread, waits for
+`/health`, then opens a native pywebview window titled `Jarvis` (1100×740). The
+dark sci-fi glassmorphism UI uses a custom `/bg.jpg` background with a contrast
+vignette; chat replies stream token-by-token over SSE, the header shows
+llama-server status and toggles the background wake-word listener, and a
+collapsible drawer lists pending reminders from `jarvis.db`. Closing the window
+shuts the uvicorn server down cleanly.
+
+### Peeking avatar and attachments (Phase 8)
+
+A compact inline-SVG frosted-glass persona rests on the top edge of the composer
+bar (never capturing pointer events). Its CSS state classes are driven by
+`app.js`: `state-idle` gently bobs and blinks, `state-typing` leans toward the
+input with brighter eyes while text is present, `state-thinking` pops a frosted
+thought cloud with three bouncing dots and glances upward while `/chat/stream` or
+`/chat/upload` is pending, `state-listening` pulses a cyan ring during dictation,
+and `state-replying` nods while tokens stream before settling back to idle. All
+motion is disabled or reduced under `prefers-reduced-motion: reduce`.
+
+Pending attachment chips in the composer are cleared immediately when Send is
+clicked (they remain listed on the sent user bubble). Image attachments use
+EasyOCR only when its model files are already cached locally: downloads are
+disabled so uploads never stall on a network model fetch (set
+`JARVIS_DISABLE_OCR=1` to skip OCR entirely), and the uploaded image path is
+still passed to Jarvis when OCR is unavailable.
+
+### Reply metadata pills
+
+Each assistant message has a subtle glass footer under the bubble showing
+generation speed (`38.4 tok/s · 112 tokens`) from llama-server `timings` (or a
+server-side completion-tokens/elapsed fallback). When thinking mode is active
+for that turn, a muted `Thought` pill appears beside it; the stream emits an
+initial `meta` event and a trailing `metrics` event for the UI.
 
 ### Manual launch
 

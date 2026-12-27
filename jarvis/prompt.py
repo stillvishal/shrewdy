@@ -14,6 +14,16 @@ PERSONA = (
     "as **bold**, *italics*, backticks, or # headings."
 )
 
+CONCEPT_QUERY_RULE = (
+    "Short bare technical or concept queries (for example: \"btree\", "
+    "\"quicksort\", or \"CAP theorem\") are requests for a concise general "
+    "explanation using your internal knowledge. Answer them directly; do not "
+    "require the word \"explain\" and do not claim \"I don't know\" for "
+    "standard concepts. Keep tool calling unchanged for explicit local "
+    "actions: opening or closing apps, managing reminders, reading or "
+    "creating PDFs, and remembering or forgetting facts."
+)
+
 Message = dict[str, str]
 
 
@@ -33,6 +43,7 @@ def build_system_prompt(
             + "\n".join(f"- {line}" for line in fact_lines)
         )
     sections.append(tool_prompt())
+    sections.append(CONCEPT_QUERY_RULE)
     sections.append(f"Current date and time: {timestamp}.")
     return "\n\n".join(sections)
 

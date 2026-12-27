@@ -378,3 +378,76 @@ def test_stream_complete_rejects_malformed_sse_json():
 
     with pytest.raises(JarvisError, match="streaming"):
         client.stream_complete([{"role": "user", "content": "hi"}])
+
+
+def test_stream_complete_captures_timings_and_usage_from_final_chunk():
+    timings = {
+        "predicted_n": 112,
+        "predicted_ms": 2916.0,
+        "predicted_per_second": 38.4,
+    }
+    lines = [
+        sse({"choices": [{"delta": {"content": "Hello"}}]})
+        .encode("utf-8"),
+        sse(
+            {
+                "choices": [{"delta": {}, "finish_reason": "stop"}],
+                "timings": timings,
+                "usage": {"completion_tokens": 112},
+            }
+        ).encode("utf-8"),
+        sse(
+            {
+                "choices": [],
+                "timings": timings,
+                "usage": {"completion_tokens": 112},
+            }
+        ).encode("utf-8"),
+        b"data: [DONE]",
+    ]
+    session = FakeSession(FakeStreamResponse(lines))
+    client = JarvisClient(session=session)
+
+    message = client.stream_complete([{"role": "user", "content": "Hi"}])
+
+    assert message == {"role": "assistant", "content": "Hello"}
+    assert client.last_timings == timings
+    assert client.last_usage == {"completion_tokens": 112}
+    assert session.calls[0]["json"]["stream_options"] == {
+        "include_usage": True
+    }
+
+
+def test_complete_captures_timings_and_usage_from_non_stream_response():
+    timings = {"predicted_n": 48, "predicted_per_second": 31.25}
+    payload = {
+        "choices": [{"message": {"role": "assistant", "content": "Done."}}],
+        "timings": timings,
+        "usage": {"completion_tokens": 48},
+    }
+    client = JarvisClient(session=FakeSession(FakeResponse(payload)))
+
+    message = client.complete(
+        [{"role": "user", "content": "Hi"}], enable_thinking=True
+    )
+
+    assert message == {"role": "assistant", "content": "Done."}
+    assert client.last_timings == timings
+    assert client.last_usage == {"completion_tokens": 48}
+
+
+def test_complete_resets_stale_timings_between_requests():
+    timed_payload = {
+        "choices": [{"message": {"role": "assistant", "content": "First"}}],
+        "timings": {"predicted_n": 5, "predicted_per_second": 10.0},
+    }
+    session = FakeSession(FakeResponse(timed_payload))
+    client = JarvisClient(session=session)
+    client.complete([{"role": "user", "content": "One"}])
+    assert client.last_timings is not None
+
+    session.response = ok_response("Second")
+    client.complete([{"role": "user", "content": "Two"}])
+
+    assert client.last_timings is None
+    assert client.last_usage is None

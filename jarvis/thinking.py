@@ -66,6 +66,101 @@ _PATH_PATTERNS = (
     re.compile(r"(?:^|[\s\"'(])(?:~|\.{1,2})?/[^\s\"')]+"),
 )
 
+# Bare technical/concept queries (e.g. "btree", "quicksort", "CAP theorem")
+# should get a concise explanation even without words like "explain".
+TECHNICAL_CONCEPT_TERMS = {
+    "acid",
+    "api",
+    "attention",
+    "b tree",
+    "bayes theorem",
+    "big o",
+    "binary search",
+    "btree",
+    "cap theorem",
+    "central limit theorem",
+    "consensus",
+    "deadlock",
+    "dijkstra",
+    "dns",
+    "docker",
+    "dynamic programming",
+    "encapsulation",
+    "entropy",
+    "equilibrium",
+    "fourier",
+    "graphql",
+    "greedy algorithm",
+    "hash map",
+    "hash table",
+    "http",
+    "https",
+    "inheritance",
+    "jwt",
+    "kubernetes",
+    "linked list",
+    "microservice",
+    "mutex",
+    "neural network",
+    "nosql",
+    "oauth",
+    "oop",
+    "overfitting",
+    "paxos",
+    "photosynthesis",
+    "polymorphism",
+    "pythagorean theorem",
+    "quicksort",
+    "race condition",
+    "raft",
+    "recursion",
+    "relativity",
+    "rest",
+    "semaphore",
+    "sharding",
+    "solid",
+    "tcp",
+    "tls",
+    "transaction",
+    "transformer",
+    "udp",
+    "websocket",
+}
+
+_TECHNICAL_CONCEPT_SUFFIXES = (
+    "algorithm",
+    "architecture",
+    "authentication",
+    "availability",
+    "complexity",
+    "consistency",
+    "database",
+    "durability",
+    "encryption",
+    "equilibrium",
+    "heapsort",
+    "isolation",
+    "meiosis",
+    "mergesort",
+    "mitosis",
+    "network",
+    "normalization",
+    "osmosis",
+    "partition",
+    "polymorphism",
+    "protocol",
+    "quicksort",
+    "recursion",
+    "relativity",
+    "replication",
+    "serialization",
+    "sort",
+    "theorem",
+    "topology",
+    "transaction",
+    "tree",
+)
+
 _LONG_PROMPT_WORDS = 18
 _WORD_RE = re.compile(r"[a-z0-9']+")
 
@@ -94,5 +189,18 @@ def should_enable_thinking(text: str) -> bool:
         return True
     if len(text.split()) >= _LONG_PROMPT_WORDS:
         return True
+    if any(f" {keyword} " in padded for keyword in THINKING_KEYWORDS):
+        return True
+    return _is_bare_technical_query(normalized)
 
-    return any(f" {keyword} " in padded for keyword in THINKING_KEYWORDS)
+
+def _is_bare_technical_query(normalized: str) -> bool:
+    padded = f" {normalized} "
+    if any(f" {term} " in padded for term in TECHNICAL_CONCEPT_TERMS):
+        return True
+    words = normalized.split()
+    if not words or len(words) > 6:
+        return False
+    return any(
+        word.endswith(suffix) for word in words for suffix in _TECHNICAL_CONCEPT_SUFFIXES
+    )

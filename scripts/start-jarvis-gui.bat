@@ -1,28 +1,38 @@
 @echo off
 title Jarvis
 
+:: Relaunch this GUI launcher hidden so no console window stays on screen.
+if not defined JARVIS_GUI_HIDDEN (
+  set "JARVIS_GUI_HIDDEN=1"
+  powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -WindowStyle Hidden"
+  exit /b
+)
+
 :: Work from the project directory so UNC paths (\\wsl.localhost\...) work.
 pushd "%~dp0.."
 
-:: Use the dedicated Windows voice+text environment first, with existing fallbacks.
-set "JARVIS_PYTHON=C:\Users\Vishal\.jarvis-venv-win\Scripts\python.exe"
-if not exist "%JARVIS_PYTHON%" set "JARVIS_PYTHON=.venv-win\Scripts\python.exe"
-if not exist "%JARVIS_PYTHON%" set "JARVIS_PYTHON=.venv\Scripts\python.exe"
-if not exist "%JARVIS_PYTHON%" set "JARVIS_PYTHON=python"
+:: Use the dedicated Windows windowless Python first, with existing fallbacks.
+set "JARVIS_PYTHON=%USERPROFILE%\.jarvis-venv-win\Scripts\pythonw.exe"
+if not exist "%JARVIS_PYTHON%" set "JARVIS_PYTHON=.venv-win\Scripts\pythonw.exe"
+if not exist "%JARVIS_PYTHON%" set "JARVIS_PYTHON=.venv\Scripts\pythonw.exe"
+if not exist "%JARVIS_PYTHON%" set "JARVIS_PYTHON=pythonw"
+if not exist "%USERPROFILE%\.jarvis-venv-win\Scripts\pythonw.exe" if not exist ".venv-win\Scripts\pythonw.exe" if not exist ".venv\Scripts\pythonw.exe" set "JARVIS_PYTHON=python"
 
-:: 1. Start llama serve in its own titled window only if 9931 is not already up
+:: 1. Start llama serve hidden (no titled terminal window) only if 9931 is not already up
 powershell -NoProfile -Command "try { $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:9931/health' -TimeoutSec 2; if ($r.StatusCode -eq 200) { exit 0 } } catch {}; exit 1"
 if errorlevel 1 (
-  start "Jarvis llama-server" llama serve -m "D:\torrent\Qwen3-4B-Q4_K_M.gguf" --port 9931 --host 0.0.0.0 --jinja -ngl 99 -fa on -c 8192
-  echo Waiting for Qwen3-4B to load on RTX 4050...
-  timeout /t 8 /nobreak >nul
+  if not defined JARVIS_MODEL_PATH (
+    echo Error: JARVIS_MODEL_PATH is not set. Set it to your Qwen3 GGUF model file, or start llama-server on http://127.0.0.1:9931 first.
+    timeout /t 5 /nobreak >nul
+  ) else (
+    powershell -NoProfile -Command "Start-Process -WindowStyle Hidden -FilePath 'cmd.exe' -ArgumentList '/c','llama serve -m %JARVIS_MODEL_PATH% --port 9931 --host 0.0.0.0 --jinja -ngl 99 -fa on -c 8192'"
+    timeout /t 8 /nobreak >nul
+  )
 )
 
-:: 2. Launch the FastAPI + pywebview desktop shell
-"%JARVIS_PYTHON%" jarvis\desktop.py
+:: 2. Launch the FastAPI + pywebview desktop shell with windowless Python
+start "" /WAIT "%JARVIS_PYTHON%" jarvis\desktop.py
 popd
 
 :: 3. Stop llama service when Jarvis exits
-echo.
-echo Stopping llama service...
 llama service stop

@@ -20,9 +20,13 @@ def test_start_script_starts_llama_serve_with_rtx_4050_flags_and_thinking_capabl
     script = read_script()
 
     assert (
-        'start "Jarvis llama-server" llama serve -m "D:\\torrent\\Qwen3-4B-Q4_K_M.gguf" '
+        "llama serve -m %JARVIS_MODEL_PATH% "
         "--port 9931 --host 0.0.0.0 --jinja -ngl 99 -fa on -c 8192"
     ) in script
+    assert "D:\\torrent" not in script
+    assert "if not defined JARVIS_MODEL_PATH" in script
+    assert "JARVIS_MODEL_PATH is not set" in script
+    assert "-WindowStyle Hidden" in script
     assert "--reasoning off" not in script
 
 
@@ -52,11 +56,13 @@ def test_start_script_prefers_dedicated_voice_env_and_launches_unified_mode():
     script = read_script()
 
     assert (
-        r'set "JARVIS_PYTHON=C:\Users\Vishal\.jarvis-venv-win\Scripts\python.exe"'
+        r'set "JARVIS_PYTHON=%USERPROFILE%\.jarvis-venv-win\Scripts\python.exe"'
         in script
     )
+    assert r"C:\Users\Vishal" not in script
+    assert r"%USERPROFILE%\.jarvis-venv-win" in script
     assert '"%JARVIS_PYTHON%" -m jarvis --voice --stt-model small.en' in script
-    dedicated = script.index(r"C:\Users\Vishal\.jarvis-venv-win")
+    dedicated = script.index(r"%USERPROFILE%\.jarvis-venv-win")
     run_line = script.index("-m jarvis --voice --stt-model small.en")
     assert dedicated < run_line
     assert "start-jarvis-voice.bat" not in script
@@ -69,6 +75,6 @@ def test_start_script_checks_llama_health_before_starting_server():
     assert "http://127.0.0.1:9931/health" in script
     assert "if errorlevel 1 (" in script
     health_index = script.index("http://127.0.0.1:9931/health")
-    start_index = script.index('start "Jarvis llama-server"')
+    start_index = script.index("llama serve -m")
     assert health_index < start_index
     assert script.index('pushd "%~dp0.."') < health_index
