@@ -62,3 +62,17 @@ Here is the complete master plan for everything you want in **Jarvis**, organize
 * Add `EasyOCR` / `pytesseract` first if you mainly want Jarvis to read code/error screenshots.
 * Only add **local image generation** (`FLUX.2 [klein] 4B` or ComfyUI) or a full VLM once Phases 1–5 feel rock solid—with a quick VRAM-swap helper that pauses `llama-server` while generating images.
 
+---
+
+### 3. Current Implementation Status (Phases 7–9 & Hardening)
+
+Phases 1–5 are implemented, Phase 6 remains optional/not implemented, and the following completed work extends the original plan:
+
+* **Phase 7 — Desktop GUI:** FastAPI backend + pywebview window (`jarvis/desktop.py`), static glass UI in `jarvis/ui/`, and Windows launcher `scripts/start-jarvis-gui.bat`.
+* **Phase 8 — Composer avatar:** animated peeking inline-SVG persona in the composer with idle/typing/thinking/listening/replying states.
+* **Lazy EasyOCR:** EasyOCR stays lazy-loaded inside `jarvis/api/server.py::_get_ocr_reader()` and is initialized only on the first actual OCR request—never at module import or FastAPI startup—so the server boots immediately even when PyTorch/EasyOCR is installed.
+* **Desktop startup hardening:** `jarvis/desktop.py` uses `READY_TIMEOUT = 60.0` and `READY_REQUEST_TIMEOUT = 5.0`; `wait_for_server()` accepts any HTTP 200 from `/health` without requiring `llama-server` to be online. `maybe_start_llama_server()` checks port `9931` and, when free and `JARVIS_MODEL_PATH` points to an existing file, starts `llama-server`/`llama serve` in the background with the RTX 4050 flags and logs every skip/start/warning outcome. `stop_llama_server()` stops only the process Jarvis spawned, using `taskkill /PID <pid> /T /F` on Windows to terminate the whole process tree.
+* **Frozen data paths:** Frozen PyInstaller builds store mutable data (`jarvis.db`, logs, uploads, app cache) under `%APPDATA%\Jarvis`, creating the directory as needed; source/test behavior is unchanged.
+* **Phase 9 — Windows packaging:** `packaging/Jarvis.spec` builds a `--onedir --windowed` PyInstaller bundle (`dist\Jarvis\Jarvis.exe`) including `jarvis/ui/*` (`bg.jpg`) and default voice assets (`wake.wav`, `.onnx`, `.onnx.json`). `packaging/installer.iss` packages `dist\Jarvis\` with Inno Setup (`PrivilegesRequired=lowest`, per-user install) into `dist\JarvisSetup.exe` with Start Menu/optional Desktop shortcuts and a clean uninstaller; `bg.jpg` and `wake.wav` are bundled through to `JarvisSetup.exe`. `scripts/build-windows.bat` (CRLF) runs PyInstaller with the dedicated Windows env and reminds the user to run `iscc packaging\installer.iss`.
+* **Verification:** 411 unit tests passing with `.venv/bin/python3 -m pytest -q`.
+
