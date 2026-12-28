@@ -28,7 +28,7 @@ import requests
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from .. import cli as cli_module
 from ..cli import run_turn as _imported_run_turn
@@ -47,6 +47,15 @@ from ..config import (
 )
 from ..prompt import Message
 from ..services import JarvisServices
+from ..settings import (
+    DEFAULT_ASSISTANT_NAME,
+    DEFAULT_LLAMA_SERVER_PATH,
+    DEFAULT_MODEL_PATH,
+    DEFAULT_SETUP_COMPLETED,
+    DEFAULT_WAKE_WORD_MODEL,
+    DEFAULT_WAKE_WORD_THRESHOLD,
+    SettingsStore,
+)
 from ..storage import Database
 from ..thinking import should_enable_thinking
 from ..voice import loop as voice_loop_module
@@ -505,6 +514,34 @@ class VoiceController:
             self._stop_locked()
             return False
 
+    def reload(self) -> bool:
+        """Rebuild and restart the active listener after a settings change.
+
+        Only an active listener is touched; when inactive the next start builds
+        a fresh loop from the current settings. Failures are captured on the
+        controller so the API can keep serving.
+        """
+        with self._lock:
+            if not self._active:
+                return False
+            self._stop_locked()
+            self._loop = None
+            self._active = False
+            try:
+                loop = self._loop_factory()
+                start = getattr(loop, "start_listener", None)
+                if not callable(start):
+                    raise RuntimeError("Voice loop does not expose start_listener().")
+                self._loop = loop
+                start()
+            except Exception as exc:
+                self._last_error = str(exc)
+                self._active = False
+                return False
+            self._active = True
+            self._last_error = None
+            return True
+
     def toggle(self) -> bool:
         with self._lock:
             if self._active:
@@ -592,10 +629,59 @@ class ServerState:
                 return False
         return bool(is_llama_reachable())
 
+    def _settings_store_for(self, services: Any) -> SettingsStore:
+        store = getattr(services, "settings", None)
+        if store is not None:
+            return store
+        db = Database(get_db_path())
+        db.initialize()
+        return SettingsStore(db)
+
+    def settings_store(self) -> SettingsStore:
+        _client, services = self.ensure_ready()
+        return self._settings_store_for(services)
+
+    def wake_word(self) -> str:
+        if self._injected_services and getattr(self.services, "settings", None) is None:
+            return get_wake_word()
+        try:
+            return self.settings_store().wake_word_model()
+        except Exception:
+            return get_wake_word()
+
+    def reload_voice_if_active(self) -> str | None:
+        """Reload the wake-word listener when it is currently running."""
+        current = _voice_status_payload(self.voice, self.wake_word())
+        if not current.get("active"):
+            return None
+        reload_fn = getattr(self.voice, "reload", None)
+        if callable(reload_fn):
+            try:
+                reload_fn()
+            except Exception as exc:
+                return str(exc)
+        else:
+            stop_fn = getattr(self.voice, "stop", None)
+            start_fn = getattr(self.voice, "start", None)
+            if callable(stop_fn) and callable(start_fn):
+                try:
+                    stop_fn()
+                    start_fn()
+                except Exception as exc:
+                    return str(exc)
+        status = _voice_status_payload(self.voice, self.wake_word())
+        error = status.get("error")
+        return str(error) if error else None
+
     def _build_voice_loop(self) -> Any:
         if self._voice_loop_factory is not None:
             return self._voice_loop_factory()
         client, services = self.ensure_ready()
+        settings_store = self._settings_store_for(services)
+        wake_word = settings_store.wake_word_model()
+        wake_threshold = settings_store.wake_word_threshold()
+        if wake_threshold <= 0.0:
+            wake_threshold = 0.001
 
         def voice_output(message: str) -> None:
             print(message, flush=True)
@@ -607,8 +693,9 @@ class ServerState:
         return voice_loop_factory(
             client,
             services=services,
-            wake_word=get_wake_word(),
-            wake_threshold=get_wake_threshold(),
+            settings=settings_store,
+            wake_word=wake_word,
+            wake_threshold=wake_threshold,
             stt_model=get_stt_model(),
             piper_voice_path=str(get_piper_voice_path()),
             history=self.history,
@@ -627,7 +714,9 @@ class ServerState:
                 pass
 
 
-def _voice_status_payload(voice: Any) -> dict[str, Any]:
+def _voice_status_payload(
+    voice: Any, wake_word: str | None = None
+) -> dict[str, Any]:
     active = False
     error: str | None = None
     status_name: str | None = None
@@ -662,9 +751,79 @@ def _voice_status_payload(voice: Any) -> dict[str, Any]:
         "enabled": active,
         "running": active,
         "status": status_name,
-        "wake_word": get_wake_word(),
+        "wake_word": wake_word if wake_word is not None else get_wake_word(),
         "error": error,
     }
+
+
+def _settings_payload(store: Any) -> dict[str, Any]:
+    if hasattr(store, "as_dict"):
+        return store.as_dict()
+    values = store.get_all_settings()
+    raw_threshold = values.get(
+        "wake_word_threshold", str(DEFAULT_WAKE_WORD_THRESHOLD)
+    )
+    try:
+        threshold = float(raw_threshold)
+    except (TypeError, ValueError):
+        threshold = DEFAULT_WAKE_WORD_THRESHOLD
+    setup_completed = str(
+        values.get("setup_completed", DEFAULT_SETUP_COMPLETED)
+    ).strip().lower() in {"1", "true", "yes", "on"}
+    return {
+        "assistant_name": values.get("assistant_name", DEFAULT_ASSISTANT_NAME),
+        "wake_word_model": values.get(
+            "wake_word_model", DEFAULT_WAKE_WORD_MODEL
+        ),
+        "wake_word_threshold": threshold,
+        "model_path": values.get("model_path", DEFAULT_MODEL_PATH),
+        "llama_server_path": values.get(
+            "llama_server_path", DEFAULT_LLAMA_SERVER_PATH
+        ),
+        "setup_completed": setup_completed,
+    }
+
+
+BROWSE_FILE_FILTERS: dict[str, tuple[tuple[str, str], ...]] = {
+    "gguf": (("GGUF model", "*.gguf"), ("All files", "*.*")),
+    "exe": (("Executable", "*.exe"), ("All files", "*.*")),
+    "onnx": (("ONNX model", "*.onnx"), ("All files", "*.*")),
+}
+
+
+def _browse_file_dialog(filter_type: str) -> str | None:
+    """Open a native file picker safely, returning None when unavailable."""
+    filters = BROWSE_FILE_FILTERS.get(filter_type, BROWSE_FILE_FILTERS["gguf"])
+    try:
+        if os.name != "nt":
+            if not (
+                os.environ.get("DISPLAY")
+                or os.environ.get("WAYLAND_DISPLAY")
+            ):
+                return None
+        import tkinter as tk
+        from tkinter import filedialog
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            selected = filedialog.askopenfilename(
+                title="Select file",
+                filetypes=list(filters),
+            )
+        finally:
+            try:
+                root.destroy()
+            except Exception:
+                pass
+    except Exception:
+        return None
+    if not selected:
+        return None
+    try:
+        return str(Path(selected).expanduser().resolve())
+    except Exception:
+        return str(selected)
 
 
 def _sse(payload: dict[str, Any]) -> str:
@@ -736,6 +895,106 @@ class VoiceToggleRequest(BaseModel):
     enabled: bool | None = None
 
 
+class SettingsUpdate(BaseModel):
+    assistant_name: str | None = None
+    wake_word_model: str | None = None
+    wake_word_threshold: float | None = None
+    model_path: str | None = None
+    llama_server_path: str | None = None
+    setup_completed: bool | str | None = None
+
+    @field_validator("assistant_name")
+    @classmethod
+    def validate_assistant_name(cls, value: str | None) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("Assistant name must not be empty.")
+        return value.strip()
+
+    @field_validator("wake_word_model")
+    @classmethod
+    def validate_wake_word_model(cls, value: str | None) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("Wake word model must not be empty.")
+        cleaned = value.strip()
+        if cleaned.lower().endswith(".onnx"):
+            candidate = Path(cleaned).expanduser()
+            if not candidate.is_file():
+                raise ValueError(
+                    f"Wake word model file does not exist: {cleaned}"
+                )
+        return cleaned
+
+    @field_validator("wake_word_threshold")
+    @classmethod
+    def validate_wake_word_threshold(cls, value: float | None) -> float:
+        if value is None:
+            raise ValueError("Wake word threshold must be between 0.0 and 1.0.")
+        try:
+            number = float(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "Wake word threshold must be between 0.0 and 1.0."
+            ) from exc
+        if not math.isfinite(number) or not 0.0 <= number <= 1.0:
+            raise ValueError("Wake word threshold must be between 0.0 and 1.0.")
+        return number
+
+    @field_validator("model_path")
+    @classmethod
+    def validate_model_path(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("Model path must be a string.")
+        cleaned = value.strip().strip('"')
+        if not cleaned:
+            return ""
+        candidate = Path(cleaned).expanduser()
+        if candidate.suffix.lower() != ".gguf":
+            raise ValueError("Model file must end in .gguf.")
+        if not candidate.is_file():
+            raise ValueError(f"Model file does not exist: {cleaned}")
+        return cleaned
+
+    @field_validator("llama_server_path")
+    @classmethod
+    def validate_llama_server_path(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("llama-server path must be a string.")
+        cleaned = value.strip().strip('"')
+        if not cleaned:
+            return ""
+        candidate = Path(cleaned).expanduser()
+        if not candidate.is_file():
+            raise ValueError(
+                f"llama-server executable does not exist: {cleaned}"
+            )
+        return cleaned
+
+    @field_validator("setup_completed")
+    @classmethod
+    def validate_setup_completed(cls, value: object) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"1", "true", "yes", "on"}:
+                return True
+            if normalized in {"0", "false", "no", "off", ""}:
+                return False
+        raise ValueError("setup_completed must be a boolean.")
+
+
+class BrowseFileRequest(BaseModel):
+    type: str = "gguf"
+
+    @field_validator("type")
+    @classmethod
+    def validate_type(cls, value: str) -> str:
+        cleaned = str(value).strip().lower()
+        if cleaned not in BROWSE_FILE_FILTERS:
+            raise ValueError("type must be one of: gguf, exe, onnx.")
+        return cleaned
+
+
 def create_app(
     *,
     client: Any = None,
@@ -773,7 +1032,7 @@ def create_app(
     @app.get("/health")
     def health() -> dict[str, Any]:
         reachable = state.llama_reachable()
-        voice_payload = _voice_status_payload(state.voice)
+        voice_payload = _voice_status_payload(state.voice, state.wake_word())
         return {
             "status": "ok",
             "llama_server": reachable,
@@ -980,7 +1239,7 @@ def create_app(
             if state.dictation.recording:
                 return {"recording": True}
             was_listening = bool(
-                _voice_status_payload(state.voice).get("active")
+                _voice_status_payload(state.voice, state.wake_word()).get("active")
             )
             if was_listening:
                 state.stop_voice()
@@ -1054,34 +1313,34 @@ def create_app(
 
     @app.get("/voice/status")
     def voice_status() -> dict[str, Any]:
-        return _voice_status_payload(state.voice)
+        return _voice_status_payload(state.voice, state.wake_word())
 
     @app.post("/voice/toggle")
     def voice_toggle(
         payload: VoiceToggleRequest | None = None,
     ) -> dict[str, Any]:
-        current = _voice_status_payload(state.voice)
+        current = _voice_status_payload(state.voice, state.wake_word())
         if payload is not None and payload.enabled is not None:
             if bool(payload.enabled) == bool(current["active"]):
                 return current
         toggle = getattr(state.voice, "toggle", None)
         if not callable(toggle):
             return {
-                **_voice_status_payload(state.voice),
+                **_voice_status_payload(state.voice, state.wake_word()),
                 "error": "Voice controller does not support toggling.",
             }
         try:
             result = toggle()
         except Exception as exc:
             return {
-                **_voice_status_payload(state.voice),
+                **_voice_status_payload(state.voice, state.wake_word()),
                 "active": False,
                 "enabled": False,
                 "running": False,
                 "status": "error",
                 "error": str(exc),
             }
-        updated = _voice_status_payload(state.voice)
+        updated = _voice_status_payload(state.voice, state.wake_word())
         if isinstance(result, bool):
             updated["active"] = result
             updated["enabled"] = result
@@ -1094,6 +1353,53 @@ def create_app(
             else:
                 updated["status"] = "stopped"
         return updated
+
+    @app.get("/api/settings")
+    def get_api_settings() -> dict[str, Any]:
+        try:
+            store = state.settings_store()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Could not load settings: {exc}",
+            ) from exc
+        return _settings_payload(store)
+
+    @app.post("/api/settings")
+    def update_api_settings(payload: SettingsUpdate) -> dict[str, Any]:
+        updates = payload.model_dump(exclude_unset=True)
+        try:
+            store = state.settings_store()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Could not open settings: {exc}",
+            ) from exc
+        before = _settings_payload(store)
+        for key, value in updates.items():
+            if key == "wake_word_threshold":
+                value = str(float(value))
+            elif key == "setup_completed":
+                value = "true" if value else "false"
+            store.set_setting(key, value)
+        restart_required = any(
+            key in updates and updates[key] != before.get(key)
+            for key in ("model_path", "llama_server_path")
+        )
+        if "wake_word_model" in updates or "wake_word_threshold" in updates:
+            state.reload_voice_if_active()
+        result = _settings_payload(store)
+        if restart_required:
+            result["restart_required"] = True
+        return result
+
+    @app.post("/api/browse-file")
+    def browse_file(payload: BrowseFileRequest) -> dict[str, Any]:
+        try:
+            selected = _browse_file_dialog(payload.type)
+        except Exception:
+            selected = None
+        return {"path": selected}
 
     @app.get("/reminders")
     def reminders() -> dict[str, Any]:
@@ -1126,8 +1432,10 @@ app = create_app()
 
 
 __all__ = [
+    "BrowseFileRequest",
     "ChatRequest",
     "ServerState",
+    "SettingsUpdate",
     "VoiceController",
     "VoiceToggleRequest",
     "app",

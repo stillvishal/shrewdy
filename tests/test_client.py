@@ -197,6 +197,8 @@ def test_complete_sends_tools_and_returns_tool_calls():
         "temperature": 0.1,
         "chat_template_kwargs": {"enable_thinking": False},
         "tools": tools,
+        "tool_choice": "auto",
+        "parallel_tool_calls": False,
     }
     assert message == {
         "role": "assistant",

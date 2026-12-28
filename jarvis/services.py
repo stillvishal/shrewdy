@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from .clock import Clock, local_now
 from .facts import FactStore
 from .reminders import ReminderStore
+from .settings import SettingsStore
 from .storage import Database
 
 
@@ -14,6 +15,7 @@ class JarvisServices:
 
     facts: FactStore
     reminders: ReminderStore
+    settings: SettingsStore | None = None
 
     @classmethod
     def from_database(
@@ -22,4 +24,5 @@ class JarvisServices:
         return cls(
             facts=FactStore(db, clock=clock),
             reminders=ReminderStore(db, clock=clock),
+            settings=SettingsStore(db),
         )

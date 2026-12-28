@@ -10,9 +10,9 @@
     <div class="app-shell">
       <header class="topbar">
         <div class="brand">
-          <div class="brand-mark" aria-hidden="true">J</div>
+          <div id="brand-mark" class="brand-mark" aria-hidden="true">J</div>
           <div class="brand-copy">
-            <h1>JARVIS</h1>
+            <h1 id="assistant-name">JARVIS</h1>
             <p>Local assistant</p>
           </div>
         </div>
@@ -44,6 +44,16 @@
             Reminders
             <span id="reminders-count" class="count-badge">0</span>
           </button>
+
+          <button
+            id="settings-toggle"
+            class="ghost-button"
+            type="button"
+            aria-controls="settings-modal"
+            aria-expanded="false"
+          >
+            Settings
+          </button>
         </div>
       </header>
 
@@ -51,9 +61,9 @@
         <section class="chat-panel">
           <div id="chat" class="chat-area" aria-live="polite">
             <div id="empty-state" class="empty-state">
-              <div class="empty-mark" aria-hidden="true">J</div>
+              <div id="empty-mark" class="empty-mark" aria-hidden="true">J</div>
               <h2>At your service, sir.</h2>
-              <p>Type a message below, or enable Voice Wake-Word to say “Hey Jarvis”.</p>
+              <p id="empty-hint">Type a message below, or enable Voice Wake-Word to say “Hey Jarvis”.</p>
             </div>
           </div>
 
@@ -347,6 +357,244 @@
           </div>
         </aside>
       </main>
+    </div>
+
+    <div id="settings-modal" class="settings-modal" hidden>
+      <div id="settings-backdrop" class="settings-backdrop"></div>
+      <section
+        class="settings-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-title"
+      >
+        <div class="settings-header">
+          <div>
+            <h2 id="settings-title">Settings</h2>
+            <p>Runtime persona and wake-word configuration</p>
+          </div>
+          <button
+            id="settings-close"
+            class="icon-button"
+            type="button"
+            aria-label="Close settings"
+          >
+            ×
+          </button>
+        </div>
+        <form id="settings-form" class="settings-form" novalidate>
+          <label class="settings-field" for="setting-assistant-name">
+            <span>Assistant Name</span>
+            <input
+              id="setting-assistant-name"
+              name="assistant_name"
+              type="text"
+              autocomplete="off"
+              placeholder="Jarvis"
+              required
+            />
+          </label>
+          <div class="settings-field">
+            <label for="setting-model-path">Model File (.gguf)</label>
+            <div class="settings-input-row">
+              <input
+                id="setting-model-path"
+                name="model_path"
+                type="text"
+                autocomplete="off"
+                placeholder="Path to Qwen3-4B-Q4_K_M.gguf"
+              />
+              <button
+                id="browse-model-path"
+                class="browse-button"
+                type="button"
+                data-browse-target="setting-model-path"
+                data-browse-type="gguf"
+              >
+                Browse...
+              </button>
+            </div>
+            <small>
+              The local .gguf model loaded by llama-server. Leave empty to use
+              JARVIS_MODEL_PATH.
+            </small>
+          </div>
+          <div class="settings-field">
+            <label for="setting-llama-server-path">llama-server Executable</label>
+            <div class="settings-input-row">
+              <input
+                id="setting-llama-server-path"
+                name="llama_server_path"
+                type="text"
+                autocomplete="off"
+                placeholder="Path to llama-server.exe"
+              />
+              <button
+                id="browse-llama-server-path"
+                class="browse-button"
+                type="button"
+                data-browse-target="setting-llama-server-path"
+                data-browse-type="exe"
+              >
+                Browse...
+              </button>
+            </div>
+            <small>
+              Optional llama-server.exe or llama.exe path. Leave empty to
+              search PATH.
+            </small>
+          </div>
+          <div class="settings-field">
+            <label for="setting-wake-word-model">Wake Word Model</label>
+            <div class="settings-input-row">
+              <input
+                id="setting-wake-word-model"
+                name="wake_word_model"
+                type="text"
+                autocomplete="off"
+                placeholder="hey_jarvis"
+                required
+              />
+              <button
+                id="browse-wake-word-model"
+                class="browse-button"
+                type="button"
+                data-browse-target="setting-wake-word-model"
+                data-browse-type="onnx"
+              >
+                Browse...
+              </button>
+            </div>
+            <small>
+              Built-in openWakeWord model name (for example hey_jarvis) or a
+              path to a custom .onnx model file.
+            </small>
+          </div>
+          <label class="settings-field" for="setting-wake-word-threshold">
+            <span>Wake Word Threshold</span>
+            <input
+              id="setting-wake-word-threshold"
+              name="wake_word_threshold"
+              type="number"
+              min="0"
+              max="1"
+              step="0.05"
+              required
+            />
+            <small>A confidence threshold between 0.0 and 1.0.</small>
+          </label>
+          <p id="settings-error" class="settings-error" role="alert" hidden></p>
+          <p id="settings-notice" class="settings-notice" role="status" hidden></p>
+          <div class="settings-actions">
+            <button id="settings-cancel" class="ghost-button" type="button">
+              Cancel
+            </button>
+            <button id="settings-save" class="send-button" type="submit">
+              Save
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+
+    <div id="setup-modal" class="settings-modal" hidden>
+      <div class="settings-backdrop"></div>
+      <section
+        class="settings-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="setup-title"
+      >
+        <div class="settings-header">
+          <div>
+            <h2 id="setup-title">Welcome to Jarvis</h2>
+            <p>Choose your local model and llama-server executable</p>
+          </div>
+        </div>
+        <form id="setup-form" class="settings-form" novalidate>
+          <label class="settings-field" for="setup-assistant-name">
+            <span>Assistant Name</span>
+            <input
+              id="setup-assistant-name"
+              type="text"
+              autocomplete="off"
+              placeholder="Jarvis"
+            />
+          </label>
+          <div class="settings-field">
+            <label for="setup-model-path">Model File (.gguf)</label>
+            <div class="settings-input-row">
+              <input
+                id="setup-model-path"
+                type="text"
+                autocomplete="off"
+                placeholder="Path to Qwen3-4B-Q4_K_M.gguf"
+              />
+              <button
+                id="setup-browse-model-path"
+                class="browse-button"
+                type="button"
+                data-browse-target="setup-model-path"
+                data-browse-type="gguf"
+              >
+                Browse...
+              </button>
+            </div>
+            <small>Leave empty to configure later or use JARVIS_MODEL_PATH.</small>
+          </div>
+          <div class="settings-field">
+            <label for="setup-llama-server-path">llama-server Executable</label>
+            <div class="settings-input-row">
+              <input
+                id="setup-llama-server-path"
+                type="text"
+                autocomplete="off"
+                placeholder="Path to llama-server.exe"
+              />
+              <button
+                id="setup-browse-llama-server-path"
+                class="browse-button"
+                type="button"
+                data-browse-target="setup-llama-server-path"
+                data-browse-type="exe"
+              >
+                Browse...
+              </button>
+            </div>
+            <small>Leave empty to search PATH automatically.</small>
+          </div>
+          <div class="settings-field">
+            <label for="setup-wake-word-model">Wake Word Model</label>
+            <div class="settings-input-row">
+              <input
+                id="setup-wake-word-model"
+                type="text"
+                autocomplete="off"
+                placeholder="hey_jarvis"
+              />
+              <button
+                id="setup-browse-wake-word-model"
+                class="browse-button"
+                type="button"
+                data-browse-target="setup-wake-word-model"
+                data-browse-type="onnx"
+              >
+                Browse...
+              </button>
+            </div>
+            <small>Built-in model name or a path to a custom .onnx model.</small>
+          </div>
+          <p id="setup-error" class="settings-error" role="alert" hidden></p>
+          <p id="setup-notice" class="settings-notice" role="status" hidden></p>
+          <div class="settings-actions">
+            <button id="setup-later" class="ghost-button" type="button">
+              Configure Later
+            </button>
+            <button id="setup-save" class="send-button" type="submit">
+              Save &amp; Start
+            </button>
+          </div>
+        </form>
+      </section>
     </div>
 
     <script src="app.js"></script>

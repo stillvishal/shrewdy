@@ -23,6 +23,40 @@
   const attachmentPreview = document.getElementById("attachment-preview");
   const micButton = document.getElementById("mic-button");
   const voiceStatus = document.getElementById("voice-status");
+  const assistantNameEl = document.getElementById("assistant-name");
+  const brandMarkEl = document.getElementById("brand-mark");
+  const emptyMarkEl = document.getElementById("empty-mark");
+  const emptyHintEl = document.getElementById("empty-hint");
+  const settingsToggle = document.getElementById("settings-toggle");
+  const settingsModal = document.getElementById("settings-modal");
+  const settingsBackdrop = document.getElementById("settings-backdrop");
+  const settingsClose = document.getElementById("settings-close");
+  const settingsCancel = document.getElementById("settings-cancel");
+  const settingsForm = document.getElementById("settings-form");
+  const settingsError = document.getElementById("settings-error");
+  const settingsSave = document.getElementById("settings-save");
+  const settingsNotice = document.getElementById("settings-notice");
+  const settingAssistantName = document.getElementById("setting-assistant-name");
+  const settingModelPath = document.getElementById("setting-model-path");
+  const settingLlamaServerPath = document.getElementById(
+    "setting-llama-server-path"
+  );
+  const settingWakeWordModel = document.getElementById("setting-wake-word-model");
+  const settingWakeWordThreshold = document.getElementById(
+    "setting-wake-word-threshold"
+  );
+  const setupModal = document.getElementById("setup-modal");
+  const setupForm = document.getElementById("setup-form");
+  const setupError = document.getElementById("setup-error");
+  const setupNotice = document.getElementById("setup-notice");
+  const setupSave = document.getElementById("setup-save");
+  const setupLater = document.getElementById("setup-later");
+  const setupAssistantName = document.getElementById("setup-assistant-name");
+  const setupModelPath = document.getElementById("setup-model-path");
+  const setupLlamaServerPath = document.getElementById(
+    "setup-llama-server-path"
+  );
+  const setupWakeWordModel = document.getElementById("setup-wake-word-model");
 
   let thinkEnabled = false;
   let streaming = false;
@@ -30,6 +64,16 @@
   let dictationBusy = false;
   let voiceActive = false;
   let remindersOpen = false;
+  let settingsOpen = false;
+  let setupOpen = false;
+  let currentSettings = {
+    assistant_name: "Jarvis",
+    wake_word_model: "hey_jarvis",
+    wake_word_threshold: 0.5,
+    model_path: "",
+    llama_server_path: "",
+    setup_completed: false,
+  };
   let pendingFiles = [];
   let nextFileId = 0;
   let avatarState = "idle";
@@ -92,6 +136,381 @@
     llamaStatusText.textContent = online
       ? "llama-server online"
       : "llama-server offline";
+  }
+
+  function applyAssistantName(name) {
+    const cleaned =
+      typeof name === "string" && name.trim() ? name.trim() : "Jarvis";
+    const initial = cleaned.charAt(0).toUpperCase();
+    document.title = cleaned;
+    if (assistantNameEl) {
+      assistantNameEl.textContent = cleaned;
+    }
+    if (brandMarkEl) {
+      brandMarkEl.textContent = initial;
+    }
+    if (emptyMarkEl) {
+      emptyMarkEl.textContent = initial;
+    }
+    if (input) {
+      input.placeholder = `Ask ${cleaned} anything…`;
+      input.setAttribute("aria-label", `Message ${cleaned}`);
+    }
+    if (emptyHintEl) {
+      emptyHintEl.textContent = `Type a message below, or enable Voice Wake-Word to say “${cleaned}”.`;
+    }
+  }
+
+  function normalizeSetupCompleted(value) {
+    if (typeof value === "boolean") {
+      return value;
+    }
+    return ["1", "true", "yes", "on"].includes(
+      String(value ?? "").trim().toLowerCase()
+    );
+  }
+
+  function settingsFromPayload(data, fallback) {
+    const base = fallback || {};
+    return {
+      assistant_name: data.assistant_name || base.assistant_name || "Jarvis",
+      wake_word_model:
+        data.wake_word_model || base.wake_word_model || "hey_jarvis",
+      wake_word_threshold:
+        data.wake_word_threshold !== undefined
+          ? Number(data.wake_word_threshold)
+          : (base.wake_word_threshold ?? 0.5),
+      model_path:
+        data.model_path !== undefined
+          ? data.model_path || ""
+          : base.model_path || "",
+      llama_server_path:
+        data.llama_server_path !== undefined
+          ? data.llama_server_path || ""
+          : base.llama_server_path || "",
+      setup_completed:
+        data.setup_completed !== undefined
+          ? normalizeSetupCompleted(data.setup_completed)
+          : Boolean(base.setup_completed),
+    };
+  }
+
+  function populateSettingsForm(settings) {
+    if (!settings) {
+      return;
+    }
+    if (settingAssistantName) {
+      settingAssistantName.value = settings.assistant_name || "Jarvis";
+    }
+    if (settingModelPath) {
+      settingModelPath.value = settings.model_path || "";
+    }
+    if (settingLlamaServerPath) {
+      settingLlamaServerPath.value = settings.llama_server_path || "";
+    }
+    if (settingWakeWordModel) {
+      settingWakeWordModel.value = settings.wake_word_model || "hey_jarvis";
+    }
+    if (settingWakeWordThreshold) {
+      const threshold = Number(settings.wake_word_threshold);
+      settingWakeWordThreshold.value = Number.isFinite(threshold)
+        ? String(threshold)
+        : "0.5";
+    }
+  }
+
+  function populateSetupForm(settings) {
+    if (!settings) {
+      return;
+    }
+    if (setupAssistantName) {
+      setupAssistantName.value = settings.assistant_name || "Jarvis";
+    }
+    if (setupModelPath) {
+      setupModelPath.value = settings.model_path || "";
+    }
+    if (setupLlamaServerPath) {
+      setupLlamaServerPath.value = settings.llama_server_path || "";
+    }
+    if (setupWakeWordModel) {
+      setupWakeWordModel.value = settings.wake_word_model || "hey_jarvis";
+    }
+  }
+
+  function showSettingsError(message) {
+    if (!settingsError) {
+      return;
+    }
+    settingsError.textContent = message || "";
+    settingsError.hidden = !message;
+  }
+
+  function showSettingsNotice(message) {
+    if (!settingsNotice) {
+      return;
+    }
+    settingsNotice.textContent = message || "";
+    settingsNotice.hidden = !message;
+  }
+
+  function showSetupError(message) {
+    if (!setupError) {
+      return;
+    }
+    setupError.textContent = message || "";
+    setupError.hidden = !message;
+  }
+
+  function showSetupNotice(message) {
+    if (!setupNotice) {
+      return;
+    }
+    setupNotice.textContent = message || "";
+    setupNotice.hidden = !message;
+  }
+
+  function setSettingsOpen(open) {
+    settingsOpen = Boolean(open);
+    if (!settingsModal) {
+      return;
+    }
+    settingsModal.hidden = !settingsOpen;
+    if (settingsToggle) {
+      settingsToggle.setAttribute("aria-expanded", String(settingsOpen));
+    }
+    if (settingsOpen) {
+      showSettingsError("");
+      showSettingsNotice("");
+      populateSettingsForm(currentSettings);
+      if (settingAssistantName) {
+        settingAssistantName.focus();
+      }
+    }
+  }
+
+  function setSetupOpen(open) {
+    setupOpen = Boolean(open);
+    if (!setupModal) {
+      return;
+    }
+    setupModal.hidden = !setupOpen;
+    if (setupOpen) {
+      showSetupError("");
+      showSetupNotice("");
+      populateSetupForm(currentSettings);
+    }
+  }
+
+  async function fetchSettings() {
+    try {
+      const response = await fetch("/api/settings", { cache: "no-store" });
+      if (!response.ok) {
+        throw new Error(await readErrorDetail(response));
+      }
+      const data = await response.json();
+      currentSettings = settingsFromPayload(data, currentSettings);
+      applyAssistantName(currentSettings.assistant_name);
+      populateSettingsForm(currentSettings);
+      populateSetupForm(currentSettings);
+      if (!currentSettings.setup_completed) {
+        setSetupOpen(true);
+      }
+    } catch (_error) {
+      applyAssistantName(currentSettings.assistant_name);
+    }
+  }
+
+  async function browseForFile(filterType) {
+    const response = await fetch("/api/browse-file", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: filterType }),
+    });
+    if (!response.ok) {
+      throw new Error(await readErrorDetail(response));
+    }
+    const data = await response.json();
+    if (data && typeof data === "object") {
+      return data.path || null;
+    }
+    return data || null;
+  }
+
+  async function handleBrowseClick(button) {
+    const targetId = button.dataset.browseTarget;
+    const filterType = button.dataset.browseType || "gguf";
+    const target = targetId ? document.getElementById(targetId) : null;
+    if (!target) {
+      return;
+    }
+    const inSetup = Boolean(setupForm && setupForm.contains(button));
+    if (inSetup) {
+      showSetupError("");
+    } else {
+      showSettingsError("");
+    }
+    button.disabled = true;
+    try {
+      const selected = await browseForFile(filterType);
+      if (selected) {
+        target.value = selected;
+      }
+    } catch (error) {
+      const message = error.message || String(error);
+      if (inSetup) {
+        showSetupError(message);
+      } else {
+        showSettingsError(message);
+      }
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function saveSettings(event) {
+    if (event) {
+      event.preventDefault();
+    }
+    if (!settingsForm) {
+      return;
+    }
+    const assistantName = (settingAssistantName?.value || "").trim();
+    const modelPath = (settingModelPath?.value || "").trim();
+    const llamaServerPath = (settingLlamaServerPath?.value || "").trim();
+    const wakeWordModel = (settingWakeWordModel?.value || "").trim();
+    const rawThreshold = settingWakeWordThreshold?.value;
+    const wakeWordThreshold =
+      rawThreshold === undefined || rawThreshold === ""
+        ? NaN
+        : Number(rawThreshold);
+    showSettingsError("");
+    showSettingsNotice("");
+    if (settingsSave) {
+      settingsSave.disabled = true;
+    }
+    try {
+      const response = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          assistant_name: assistantName,
+          model_path: modelPath,
+          llama_server_path: llamaServerPath,
+          wake_word_model: wakeWordModel,
+          wake_word_threshold: wakeWordThreshold,
+        }),
+      });
+      if (!response.ok) {
+        throw new Error(await readErrorDetail(response));
+      }
+      const data = await response.json();
+      currentSettings = settingsFromPayload(data, {
+        ...currentSettings,
+        assistant_name: assistantName,
+        model_path: modelPath,
+        llama_server_path: llamaServerPath,
+        wake_word_model: wakeWordModel,
+        wake_word_threshold: wakeWordThreshold,
+      });
+      applyAssistantName(currentSettings.assistant_name);
+      populateSettingsForm(currentSettings);
+      populateSetupForm(currentSettings);
+      if (data.restart_required) {
+        showSettingsNotice(
+          "Settings saved. Restart Jarvis to apply the new model or llama-server path."
+        );
+      } else {
+        setSettingsOpen(false);
+      }
+    } catch (error) {
+      showSettingsError(error.message || String(error));
+    } finally {
+      if (settingsSave) {
+        settingsSave.disabled = false;
+      }
+    }
+  }
+
+  async function saveSetup(event) {
+    if (event) {
+      event.preventDefault();
+    }
+    if (!setupForm) {
+      return;
+    }
+    const assistantName = (setupAssistantName?.value || "").trim();
+    const modelPath = (setupModelPath?.value || "").trim();
+    const llamaServerPath = (setupLlamaServerPath?.value || "").trim();
+    const wakeWordModel = (setupWakeWordModel?.value || "").trim();
+    showSetupError("");
+    showSetupNotice("");
+    if (setupSave) {
+      setupSave.disabled = true;
+    }
+    try {
+      const response = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          assistant_name: assistantName || "Jarvis",
+          model_path: modelPath,
+          llama_server_path: llamaServerPath,
+          wake_word_model: wakeWordModel || "hey_jarvis",
+          setup_completed: true,
+        }),
+      });
+      if (!response.ok) {
+        throw new Error(await readErrorDetail(response));
+      }
+      const data = await response.json();
+      currentSettings = settingsFromPayload(data, {
+        ...currentSettings,
+        assistant_name: assistantName || "Jarvis",
+        model_path: modelPath,
+        llama_server_path: llamaServerPath,
+        wake_word_model: wakeWordModel || "hey_jarvis",
+        setup_completed: true,
+      });
+      applyAssistantName(currentSettings.assistant_name);
+      populateSettingsForm(currentSettings);
+      setSetupOpen(false);
+    } catch (error) {
+      showSetupError(error.message || String(error));
+    } finally {
+      if (setupSave) {
+        setupSave.disabled = false;
+      }
+    }
+  }
+
+  async function configureSetupLater() {
+    showSetupError("");
+    if (setupLater) {
+      setupLater.disabled = true;
+    }
+    try {
+      const response = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ setup_completed: true }),
+      });
+      if (!response.ok) {
+        throw new Error(await readErrorDetail(response));
+      }
+      const data = await response.json();
+      currentSettings = settingsFromPayload(data, {
+        ...currentSettings,
+        setup_completed: true,
+      });
+      populateSettingsForm(currentSettings);
+      setSetupOpen(false);
+    } catch (error) {
+      showSetupError(error.message || String(error));
+    } finally {
+      if (setupLater) {
+        setupLater.disabled = false;
+      }
+    }
   }
 
   function setVoiceStatus(active, error) {
@@ -436,7 +855,21 @@
     try {
       const body = await response.json();
       if (body && body.detail) {
-        detail = String(body.detail);
+        if (Array.isArray(body.detail)) {
+          detail = body.detail
+            .map((item) => {
+              if (typeof item === "string") {
+                return item;
+              }
+              if (item && typeof item.msg === "string") {
+                return item.msg;
+              }
+              return JSON.stringify(item);
+            })
+            .join("; ");
+        } else {
+          detail = String(body.detail);
+        }
       }
     } catch (_error) {
       // Keep the HTTP status message.
@@ -749,6 +1182,38 @@
   remindersClose.addEventListener("click", () => setRemindersOpen(false));
   remindersRefresh.addEventListener("click", fetchReminders);
 
+  if (settingsToggle) {
+    settingsToggle.addEventListener("click", () =>
+      setSettingsOpen(!settingsOpen)
+    );
+  }
+  if (settingsClose) {
+    settingsClose.addEventListener("click", () => setSettingsOpen(false));
+  }
+  if (settingsCancel) {
+    settingsCancel.addEventListener("click", () => setSettingsOpen(false));
+  }
+  if (settingsBackdrop) {
+    settingsBackdrop.addEventListener("click", () => setSettingsOpen(false));
+  }
+  if (settingsForm) {
+    settingsForm.addEventListener("submit", saveSettings);
+  }
+  if (setupForm) {
+    setupForm.addEventListener("submit", saveSetup);
+  }
+  if (setupLater) {
+    setupLater.addEventListener("click", configureSetupLater);
+  }
+  for (const button of document.querySelectorAll("[data-browse-target]")) {
+    button.addEventListener("click", () => handleBrowseClick(button));
+  }
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && settingsOpen) {
+      setSettingsOpen(false);
+    }
+  });
+
   composer.addEventListener("submit", (event) => {
     event.preventDefault();
     sendMessage();
@@ -774,6 +1239,7 @@
     }
   });
 
+  fetchSettings();
   fetchHealth();
   fetchVoiceStatus();
   fetchReminders();

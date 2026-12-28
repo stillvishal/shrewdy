@@ -5,14 +5,26 @@ from datetime import datetime
 
 from .tools.registry import tool_prompt
 
-PERSONA = (
-    "You are Jarvis, the user's sharp, witty, loyal personal assistant, "
-    "running locally on their PC. Be concise, direct, and a little playful, "
-    "with dry British wit. Stay in character as Jarvis and never mention "
-    "being an AI language model. Use the current date and time below when "
-    "relevant. Respond in plain text only. Do not use Markdown formatting such "
-    "as **bold**, *italics*, backticks, or # headings."
-)
+DEFAULT_ASSISTANT_NAME = "Jarvis"
+
+
+def build_persona(assistant_name: str | None = None) -> str:
+    name = (
+        assistant_name.strip()
+        if isinstance(assistant_name, str) and assistant_name.strip()
+        else DEFAULT_ASSISTANT_NAME
+    )
+    return (
+        f"You are {name}, the user's sharp, witty, loyal personal assistant, "
+        "running locally on their PC. Be concise, direct, and a little playful, "
+        f"with dry British wit. Stay in character as {name} and never mention "
+        "being an AI language model. Use the current date and time below when "
+        "relevant. Respond in plain text only. Do not use Markdown formatting such "
+        "as **bold**, *italics*, backticks, or # headings."
+    )
+
+
+PERSONA = build_persona()
 
 CONCEPT_QUERY_RULE = (
     "Short bare technical or concept queries (for example: \"btree\", "
@@ -30,10 +42,12 @@ Message = dict[str, str]
 def build_system_prompt(
     now: datetime | None = None,
     facts: Iterable[str] = (),
+    *,
+    assistant_name: str | None = None,
 ) -> str:
     current = now if now is not None else datetime.now()
     timestamp = current.strftime("%A, %d %B %Y, %H:%M")
-    sections = [PERSONA]
+    sections = [build_persona(assistant_name)]
     fact_lines = [
         line.strip() for line in facts if isinstance(line, str) and line.strip()
     ]
@@ -54,10 +68,16 @@ def build_messages(
     now: datetime | None = None,
     *,
     facts: Iterable[str] = (),
+    assistant_name: str | None = None,
 ) -> list[Message]:
     """Build a request payload with a fresh system prompt for every turn."""
     return [
-        {"role": "system", "content": build_system_prompt(now, facts)},
+        {
+            "role": "system",
+            "content": build_system_prompt(
+                now, facts, assistant_name=assistant_name
+            ),
+        },
         *[dict(message) for message in history],
         {"role": "user", "content": user_message},
     ]

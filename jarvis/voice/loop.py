@@ -276,6 +276,26 @@ class VoiceLoop:
                     reset()
                 return
 
+    def reload_wake_word(
+        self,
+        wake_phrase: str | None = None,
+        *,
+        threshold: float | None = None,
+    ) -> None:
+        """Swap the detector model/threshold without replacing the loop."""
+        reload_fn = getattr(self.detector, "reload", None)
+        if callable(reload_fn):
+            try:
+                reload_fn(wake_phrase, threshold=threshold)
+                return
+            except TypeError:
+                reload_fn()
+                return
+        if wake_phrase is not None:
+            self.detector.wake_phrase = wake_phrase
+        if threshold is not None:
+            self.detector.threshold = float(threshold)
+
     def _handle_transcript(self, text: str) -> bool:
         """Run one voice turn. Return False when the loop should exit."""
         command = text.lower()
@@ -684,6 +704,7 @@ def create_voice_loop(
     client: Any,
     *,
     services: Any = None,
+    settings: Any = None,
     wake_word: str | None = None,
     wake_threshold: float | None = None,
     stt_model: str | None = None,
@@ -698,9 +719,34 @@ def create_voice_loop(
     chime_fn: Callable[[], None] | None = None,
     stream_fn: Callable[[str], None] | None = None,
 ) -> UnifiedVoiceLoop:
+    settings_store = settings
+    if settings_store is None:
+        settings_store = getattr(services, "settings", None)
+    if wake_word is None:
+        model_getter = getattr(settings_store, "wake_word_model", None)
+        if settings_store is not None and callable(model_getter):
+            wake_word = model_getter()
+        elif settings_store is not None and hasattr(settings_store, "get_setting"):
+            wake_word = settings_store.get_setting("wake_word_model", get_wake_word())
+        else:
+            wake_word = get_wake_word()
+    if wake_threshold is None:
+        threshold_getter = getattr(settings_store, "wake_word_threshold", None)
+        if settings_store is not None and callable(threshold_getter):
+            wake_threshold = threshold_getter()
+        elif settings_store is not None and hasattr(settings_store, "get_setting"):
+            raw = settings_store.get_setting(
+                "wake_word_threshold", str(get_wake_threshold())
+            )
+            try:
+                wake_threshold = float(raw)
+            except (TypeError, ValueError):
+                wake_threshold = get_wake_threshold()
+        else:
+            wake_threshold = get_wake_threshold()
     detector = WakeWordDetector(
         wake_word or get_wake_word(),
-        threshold=get_wake_threshold() if wake_threshold is None else wake_threshold,
+        threshold=wake_threshold,
     )
     capture = AudioCapture()
     transcriber = WhisperTranscriber(stt_model or get_stt_model())
@@ -728,6 +774,7 @@ def run_voice_cli(
     client: Any,
     *,
     services: Any = None,
+    settings: Any = None,
     wake_word: str | None = None,
     wake_threshold: float | None = None,
     stt_model: str | None = None,
@@ -747,6 +794,7 @@ def run_voice_cli(
         loop = create_voice_loop(
             client,
             services=services,
+            settings=settings,
             wake_word=wake_word,
             wake_threshold=wake_threshold,
             stt_model=stt_model,

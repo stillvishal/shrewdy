@@ -21,7 +21,7 @@ from .config import (
 )
 from .notify import TerminalReminderNotifier
 from .poller import BackgroundReminderPoller
-from .prompt import Message, build_messages
+from .prompt import DEFAULT_ASSISTANT_NAME, Message, build_messages
 from .reminders import ReminderWorker
 from .services import JarvisServices
 from .storage import Database
@@ -30,7 +30,9 @@ from .tools.registry import ToolOutcome, execute_tool, tool_definitions
 
 EXIT_COMMANDS = {"exit", "quit", "/exit", "/quit"}
 CLEAR_COMMANDS = {"/clear"}
-MAX_TOOL_ROUNDS = 5
+MAX_TOOL_STEPS = 5
+MAX_TOOL_ROUNDS = MAX_TOOL_STEPS
+TOOL_SELECTION_TEMPERATURE = 0.15
 GAME_SIGNOFF = (
     "Very well, sir — the GPU is all yours. Jarvis signing off; enjoy the game."
 )
@@ -62,6 +64,7 @@ def _complete_model(
     messages: list[dict[str, Any]],
     *,
     tools: list[dict[str, Any]] | None = None,
+    temperature: float = 0.7,
     enable_thinking: bool = False,
     on_token: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
@@ -69,13 +72,14 @@ def _complete_model(
         stream_complete = getattr(client, "stream_complete", None)
         if callable(stream_complete):
             kwargs: dict[str, Any] = {
+                "temperature": temperature,
                 "enable_thinking": enable_thinking,
                 "on_token": on_token,
             }
             if tools is not None:
                 kwargs["tools"] = tools
             return stream_complete(messages, **kwargs)
-    kwargs = {"enable_thinking": enable_thinking}
+    kwargs = {"temperature": temperature, "enable_thinking": enable_thinking}
     if tools is not None:
         kwargs["tools"] = tools
     return client.complete(messages, **kwargs)
@@ -154,12 +158,36 @@ def _parse_tool_call(raw_call: Any, index: int) -> tuple[str, str | None, Any]:
     return call_id, name, arguments
 
 
+def _assistant_name_from_services(services: Any) -> str:
+    settings_store = getattr(services, "settings", None)
+    if settings_store is None:
+        return DEFAULT_ASSISTANT_NAME
+    getter = getattr(settings_store, "assistant_name", None)
+    if callable(getter):
+        try:
+            value = getter()
+        except Exception:
+            return DEFAULT_ASSISTANT_NAME
+    else:
+        get_setting = getattr(settings_store, "get_setting", None)
+        if not callable(get_setting):
+            return DEFAULT_ASSISTANT_NAME
+        try:
+            value = get_setting("assistant_name", DEFAULT_ASSISTANT_NAME)
+        except Exception:
+            return DEFAULT_ASSISTANT_NAME
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return DEFAULT_ASSISTANT_NAME
+
+
 def run_turn(
     client: JarvisClient,
     history: list[Message],
     user_message: str,
     *,
     max_tool_rounds: int = MAX_TOOL_ROUNDS,
+    max_steps: int | None = None,
     services: Any = None,
     enable_thinking: bool = False,
     on_token: Callable[[str], None] | None = None,
@@ -167,16 +195,26 @@ def run_turn(
 ) -> TurnResult:
     facts_store = getattr(services, "facts", None)
     facts = facts_store.prompt_lines() if facts_store is not None else []
+    assistant_name = _assistant_name_from_services(services)
     messages: list[dict[str, Any]] = list(
-        build_messages(history, user_message, facts=facts)
+        build_messages(
+            history,
+            user_message,
+            facts=facts,
+            assistant_name=assistant_name,
+        )
     )
     tools = tool_definitions()
+    step_limit = max_tool_rounds if max_steps is None else max_steps
+    steps = 0
 
-    for _ in range(max_tool_rounds):
+    while steps < step_limit:
+        steps += 1
         assistant = _complete_model(
             client,
             messages,
             tools=tools,
+            temperature=TOOL_SELECTION_TEMPERATURE,
             enable_thinking=enable_thinking,
             on_token=on_token,
         )
@@ -187,7 +225,9 @@ def run_turn(
                 raise JarvisError("llama-server returned an empty reply.")
             return TurnResult(reply=strip_markdown(reply))
 
-        messages.append(assistant)
+        assistant_message = dict(assistant)
+        assistant_message.setdefault("role", "assistant")
+        messages.append(assistant_message)
         for index, raw_call in enumerate(tool_calls):
             call_id, name, arguments = _parse_tool_call(raw_call, index)
             if name is None:
@@ -227,7 +267,7 @@ def run_turn(
     reply = final.get("content")
     if not isinstance(reply, str):
         raise JarvisError(
-            f"Tool call limit reached ({max_tool_rounds} rounds); stopping this turn."
+            f"Tool call limit reached ({step_limit} rounds); stopping this turn."
         )
     return TurnResult(reply=strip_markdown(reply))
 

@@ -37,8 +37,8 @@ Here is the complete master plan for everything you want in **Jarvis**, organize
 
 #### Phase 2: Tool Calling & Desktop Control (Week 2)
 
-* Wire up `tool_calls` JSON handling in your Python wrapper.
-* Build your first 3 tools: `open_folder()`, `launch_app()` (Chrome/Spotify), and `launch_game()` (Apex/Dota 2).
+* Wire up autonomous OpenAI-style `tool_calls` handling in your Python wrapper using `llama-server --jinja` and a native bounded Python loop (no LangChain/LangGraph).
+* Build your first 3 tools: `open_folder()`, `launch_app()` (Chrome/Spotify), and `launch_game()` (Apex/Dota 2), with strict Pydantic argument validation and safe error tool messages.
 * Add the **VRAM safety switch** inside `launch_game()` so it automatically kills `llama-server` right after launching a game.
 
 #### Phase 3: Persistent Memory & Reminders (Week 3)
@@ -74,5 +74,7 @@ Phases 1–5 are implemented, Phase 6 remains optional/not implemented, and the 
 * **Desktop startup hardening:** `jarvis/desktop.py` uses `READY_TIMEOUT = 60.0` and `READY_REQUEST_TIMEOUT = 5.0`; `wait_for_server()` accepts any HTTP 200 from `/health` without requiring `llama-server` to be online. `maybe_start_llama_server()` checks port `9931` and, when free and `JARVIS_MODEL_PATH` points to an existing file, starts `llama-server`/`llama serve` in the background with the RTX 4050 flags and logs every skip/start/warning outcome. `stop_llama_server()` stops only the process Jarvis spawned, using `taskkill /PID <pid> /T /F` on Windows to terminate the whole process tree.
 * **Frozen data paths:** Frozen PyInstaller builds store mutable data (`jarvis.db`, logs, uploads, app cache) under `%APPDATA%\Jarvis`, creating the directory as needed; source/test behavior is unchanged.
 * **Phase 9 — Windows packaging:** `packaging/Jarvis.spec` builds a `--onedir --windowed` PyInstaller bundle (`dist\Jarvis\Jarvis.exe`) including `jarvis/ui/*` (`bg.jpg`) and default voice assets (`wake.wav`, `.onnx`, `.onnx.json`). `packaging/installer.iss` packages `dist\Jarvis\` with Inno Setup (`PrivilegesRequired=lowest`, per-user install) into `dist\JarvisSetup.exe` with Start Menu/optional Desktop shortcuts and a clean uninstaller; `bg.jpg` and `wake.wav` are bundled through to `JarvisSetup.exe`. `scripts/build-windows.bat` (CRLF) runs PyInstaller with the dedicated Windows env and reminds the user to run `iscc packaging\installer.iss`.
-* **Verification:** 411 unit tests passing with `.venv/bin/python3 -m pytest -q`.
+* **Autonomous tool calling (Part 2):** `JarvisClient` sends `tools`, `tool_choice: "auto"`, and `parallel_tool_calls: false`; `run_turn()` runs a bounded `while` loop (`MAX_TOOL_STEPS = MAX_TOOL_ROUNDS = 5`, tool-selection temperature `0.15`) preserving assistant `tool_calls`/IDs and appending `role: "tool"` results. Tool arguments are validated with strict Pydantic models in `jarvis/tools/registry.py`; unknown tools, malformed JSON, and invalid arguments become structured error results. `maybe_start_llama_server()` and both Windows launchers pass `--jinja`.
+* **Runtime settings & first-run setup:** SQLite `settings` adds `model_path`, `llama_server_path`, and `setup_completed`; `GET/POST /api/settings` validate `.gguf`/executable paths and return `restart_required` on path changes; `POST /api/browse-file` opens safe native pickers (`gguf`/`exe`/`onnx`); the Settings modal and automatic first-run modal expose these fields; `maybe_start_llama_server()` resolves DB settings before env/PATH fallbacks.
+* **Verification:** 436 unit tests passing with `.venv/bin/python3 -m pytest -q`.
 

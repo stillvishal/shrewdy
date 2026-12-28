@@ -16,7 +16,7 @@ import tempfile
 import threading
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +27,9 @@ if str(PROJECT_ROOT) not in sys.path:
 import requests
 import uvicorn
 
-from jarvis.config import get_data_dir, is_frozen
+from jarvis.config import get_data_dir, get_db_path, is_frozen
+from jarvis.settings import resolve_model_path
+from jarvis.storage import Database
 
 HOST = "127.0.0.1"
 WINDOW_TITLE = "Jarvis"
@@ -105,8 +107,50 @@ def is_port_listening(
         return False
 
 
-def find_llama_command() -> list[str] | None:
-    """Resolve the llama-server CLI, preferring llama-server over llama serve."""
+def _load_desktop_settings() -> dict[str, str]:
+    """Read persisted settings without creating or initializing a database."""
+    try:
+        path = Path(get_db_path()).expanduser()
+        if not path.is_file():
+            return {}
+        return Database(path).get_all_settings()
+    except Exception:
+        return {}
+
+
+def _settings_value(settings: Any, key: str) -> str:
+    if settings is None:
+        return ""
+    if isinstance(settings, Mapping):
+        raw = settings.get(key, "")
+    else:
+        getter = getattr(settings, "get_setting", None)
+        raw = getter(key, "") if callable(getter) else ""
+    if not isinstance(raw, str):
+        return ""
+    return raw.strip().strip('"')
+
+
+def _executable_command(executable: str) -> list[str]:
+    """Build the llama command list for an explicit executable path."""
+    path = Path(executable).expanduser()
+    if path.name.lower() in {"llama", "llama.exe"}:
+        return [str(path), "serve"]
+    return [str(path)]
+
+
+def find_llama_command(settings: Any = None) -> list[str] | None:
+    """Resolve the llama-server CLI.
+
+    Priority: configured ``llama_server_path`` -> PATH ``llama-server`` ->
+    PATH ``llama serve``.
+    """
+    configured = _settings_value(settings, "llama_server_path")
+    if configured:
+        candidate = Path(configured).expanduser()
+        if candidate.is_file():
+            return _executable_command(str(candidate))
+        return None
     server_exe = shutil.which("llama-server")
     if server_exe:
         return [server_exe]
@@ -116,7 +160,11 @@ def find_llama_command() -> list[str] | None:
     return None
 
 
-def maybe_start_llama_server(*, log_path: Path | str | None = None) -> Any:
+def maybe_start_llama_server(
+    *,
+    log_path: Path | str | None = None,
+    settings: Any = None,
+) -> Any:
     """Start llama-server in the background when no server is listening.
 
     Returns the spawned process handle, or None when an existing server is
@@ -131,30 +179,49 @@ def maybe_start_llama_server(*, log_path: Path | str | None = None) -> Any:
         )
         return None
 
-    raw_model_path = os.environ.get("JARVIS_MODEL_PATH", "").strip()
-    if not raw_model_path:
+    resolved_settings = (
+        _load_desktop_settings() if settings is None else settings
+    )
+    configured_server = _settings_value(
+        resolved_settings, "llama_server_path"
+    )
+    if configured_server and not Path(configured_server).expanduser().is_file():
         log_message(
-            "Warning: JARVIS_MODEL_PATH is not set; skipped llama-server "
+            "Warning: configured llama_server_path does not point to an "
+            f"existing file ({configured_server}); skipped llama-server "
             "auto-start. The GUI will open with llama-server offline.",
             log_path=log_path,
         )
         return None
 
-    model_path = Path(raw_model_path.strip('"')).expanduser()
-    if not model_path.is_file():
+    raw_model_path = resolve_model_path(
+        _settings_value(resolved_settings, "model_path")
+    )
+    if not raw_model_path:
         log_message(
-            "Warning: JARVIS_MODEL_PATH does not point to an existing file "
-            f"({model_path}); skipped llama-server auto-start. The GUI will "
-            "open with llama-server offline.",
+            "Warning: model_path / JARVIS_MODEL_PATH is not set; skipped "
+            "llama-server auto-start. The GUI will open with llama-server "
+            "offline.",
             log_path=log_path,
         )
         return None
 
-    command = find_llama_command()
+    model_path = Path(raw_model_path).expanduser()
+    if not model_path.is_file():
+        log_message(
+            "Warning: model_path / JARVIS_MODEL_PATH does not point to an "
+            f"existing file ({model_path}); skipped llama-server auto-start. "
+            "The GUI will open with llama-server offline.",
+            log_path=log_path,
+        )
+        return None
+
+    command = find_llama_command(resolved_settings)
     if not command:
         log_message(
-            "Warning: llama-server (or llama serve) was not found on PATH; "
-            "skipped auto-start. The GUI will open with llama-server offline.",
+            "Warning: llama-server (or llama serve) was not found in settings "
+            "or on PATH; skipped auto-start. The GUI will open with "
+            "llama-server offline.",
             log_path=log_path,
         )
         return None

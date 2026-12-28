@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from functools import partial
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from . import desktop
 from . import facts as facts_tools
@@ -43,6 +45,89 @@ def _alias_schema(kind: str, choices: dict[str, str], description: str) -> dict[
         "required": [kind],
         "additionalProperties": False,
     }
+
+
+class _ToolArgs(BaseModel):
+    """Base for strict Pydantic validation of model-supplied tool arguments."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class OpenFolderArgs(_ToolArgs):
+    folder: Literal["desktop", "documents", "downloads"]
+
+
+class LaunchAppArgs(_ToolArgs):
+    app: str
+
+
+class CloseAppArgs(_ToolArgs):
+    app_name: str
+
+
+class LaunchGameArgs(_ToolArgs):
+    game: Literal["apex", "dota2"]
+
+
+class RememberFactArgs(_ToolArgs):
+    key: str
+    value: str
+
+
+class ForgetFactArgs(_ToolArgs):
+    key: str
+
+
+class SetReminderArgs(_ToolArgs):
+    message: str
+    when: str
+
+
+class ListRemindersArgs(_ToolArgs):
+    pass
+
+
+class CancelReminderArgs(_ToolArgs):
+    id: int = Field(gt=0)
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def validate_id(cls, value: Any) -> Any:
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError("Reminder id must be a positive integer.")
+        return value
+
+
+class ReadPdfNotesArgs(_ToolArgs):
+    path: str
+
+
+class CreatePdfArgs(_ToolArgs):
+    output_path: str
+    title: str
+    content: str
+
+
+class CopyFileArgs(_ToolArgs):
+    source: str
+    destination: str
+    overwrite: bool = False
+
+
+ARG_MODELS: dict[str, type[BaseModel]] = {
+    "open_folder": OpenFolderArgs,
+    "launch_app": LaunchAppArgs,
+    "close_app": CloseAppArgs,
+    "launch_game": LaunchGameArgs,
+    "remember_fact": RememberFactArgs,
+    "forget_fact": ForgetFactArgs,
+    "set_reminder": SetReminderArgs,
+    "list_reminders": ListRemindersArgs,
+    "cancel_reminder": CancelReminderArgs,
+    "read_pdf_notes": ReadPdfNotesArgs,
+    "create_pdf": CreatePdfArgs,
+    "copy_file": CopyFileArgs,
+}
 
 
 TOOL_SPECS: dict[str, ToolSpec] = {
@@ -346,19 +431,45 @@ def _parse_arguments(arguments: Any) -> dict[str, Any]:
     raise ToolError("Tool arguments must be a JSON object.")
 
 
-def _validate_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> None:
-    required = spec.parameters.get("required", [])
-    properties = spec.parameters.get("properties", {})
-    missing = [name for name in required if name not in arguments]
+def _format_validation_error(spec_name: str, exc: ValidationError) -> str:
+    missing: list[str] = []
+    unexpected: list[str] = []
+    invalid: list[str] = []
+    for error in exc.errors():
+        location = ".".join(str(part) for part in error.get("loc", ()))
+        error_type = str(error.get("type", ""))
+        message = str(error.get("msg", "Invalid value."))
+        if message.startswith("Value error, "):
+            message = message[len("Value error, ") :]
+        if error_type == "missing":
+            missing.append(location)
+        elif error_type == "extra_forbidden":
+            unexpected.append(location)
+        else:
+            invalid.append(message if location == "id" else f"{location}: {message}")
+    parts: list[str] = []
     if missing:
-        raise ToolError(
-            f"Missing required argument(s) for {spec.name}: {', '.join(missing)}."
+        parts.append(
+            f"Missing required argument(s) for {spec_name}: {', '.join(missing)}."
         )
-    unexpected = [name for name in arguments if name not in properties]
     if unexpected:
-        raise ToolError(
-            f"Unexpected argument(s) for {spec.name}: {', '.join(unexpected)}."
+        parts.append(
+            f"Unexpected argument(s) for {spec_name}: {', '.join(unexpected)}."
         )
+    if invalid:
+        parts.append(
+            f"Invalid argument(s) for {spec_name}: {'; '.join(invalid)}."
+        )
+    return " ".join(parts) or f"Invalid arguments for {spec_name}."
+
+
+def validate_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> dict[str, Any]:
+    model = ARG_MODELS[spec.name]
+    try:
+        validated = model.model_validate(arguments)
+    except ValidationError as exc:
+        raise ToolError(_format_validation_error(spec.name, exc)) from exc
+    return validated.model_dump()
 
 
 def _error_outcome(message: str, *, stops_server: bool = False) -> ToolOutcome:
@@ -401,9 +512,9 @@ def execute_tool(
 
     try:
         parsed = _parse_arguments(arguments)
-        _validate_arguments(spec, parsed)
+        validated = validate_arguments(spec, parsed)
         handler = _resolve_handler(spec, services)
-        result = handler(**parsed)
+        result = handler(**validated)
     except ToolError as exc:
         return _error_outcome(str(exc), stops_server=exc.stops_server)
     except Exception as exc:

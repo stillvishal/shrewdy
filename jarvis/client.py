@@ -56,6 +56,8 @@ class JarvisClient:
         }
         if tools:
             payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+            payload["parallel_tool_calls"] = False
         if stream or on_token is not None:
             payload["stream"] = True
             payload["stream_options"] = {"include_usage": True}
