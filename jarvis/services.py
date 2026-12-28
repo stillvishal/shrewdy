@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 from .clock import Clock, local_now
 from .facts import FactStore
@@ -16,6 +17,9 @@ class JarvisServices:
     facts: FactStore
     reminders: ReminderStore
     settings: SettingsStore | None = None
+    session_state: dict[str, Any] = field(
+        default_factory=dict, compare=False, repr=False
+    )
 
     @classmethod
     def from_database(

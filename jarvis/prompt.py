@@ -26,6 +26,42 @@ def build_persona(assistant_name: str | None = None) -> str:
 
 PERSONA = build_persona()
 
+REMEMBER_FACT_RULE = (
+    "You have NO persistent memory across restarts unless you call `remember_fact`. "
+    "Whenever the user asks you to remember, save, or note a personal fact/preference "
+    "(even alongside another action like `set_reminder`), you MUST call `remember_fact`—"
+    "never claim you remembered something without calling the tool first."
+)
+
+MULTI_STEP_TOOL_RULE = (
+    "When a request asks for more than one action, chain the needed tool calls across "
+    "multiple steps (for example, call `remember_fact` first, then `set_reminder`). "
+    "Do not stop after the first tool call or skip an action; complete every requested "
+    "action before giving the final plain-text reply."
+)
+
+REMINDER_CLARIFICATION_RULE = (
+    "Never claim a reminder was set unless `set_reminder` returned status "
+    "\"scheduled\". If `set_reminder` returns status \"needs_clarification\" for an "
+    "ambiguous bare time, ask the user the returned question/options. When the user "
+    "replies with a bare AM or PM choice (for example \"AM\" or \"PM\"), call "
+    "`set_reminder` again with the same reminder message and the original when plus "
+    "the chosen AM/PM (or an equivalent resolved local time) before confirming."
+)
+
+REMINDER_DIRECT_SCHEDULE_RULE = (
+    "When the user asks to be reminded on a day or weekday without a time "
+    "(for example \"remind me on sat to install deadpool\" or \"remind me on "
+    "Friday to push code\"), do NOT calculate the date yourself and do NOT ask "
+    "for confirmation. Call `set_reminder` immediately with when set to the bare "
+    "day/weekday (for example \"saturday\" or \"sat\"); the Python resolver "
+    "applies the default 09:00 AM local time. If `set_reminder` returns an error "
+    "about `when`, call it again immediately with a valid format such as "
+    "\"saturday\", \"tomorrow 18:42\", or an ISO timestamp like "
+    "\"2026-12-29T18:42\"; never repeat the same invalid value or loop asking "
+    "the user to confirm a date you calculated."
+)
+
 CONCEPT_QUERY_RULE = (
     "Short bare technical or concept queries (for example: \"btree\", "
     "\"quicksort\", or \"CAP theorem\") are requests for a concise general "
@@ -57,6 +93,10 @@ def build_system_prompt(
             + "\n".join(f"- {line}" for line in fact_lines)
         )
     sections.append(tool_prompt())
+    sections.append(REMEMBER_FACT_RULE)
+    sections.append(MULTI_STEP_TOOL_RULE)
+    sections.append(REMINDER_CLARIFICATION_RULE)
+    sections.append(REMINDER_DIRECT_SCHEDULE_RULE)
     sections.append(CONCEPT_QUERY_RULE)
     sections.append(f"Current date and time: {timestamp}.")
     return "\n\n".join(sections)

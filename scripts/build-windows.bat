@@ -1,6 +1,11 @@
 @echo off
-title Jarvis Build
 setlocal
+
+:: --- Branding knobs: rename the app/installer by editing these lines ---
+set "APP_NAME=Jarvis"
+set "OUTPUT_BASE_FILENAME=JarvisSetup"
+set "MY_APP_EXE_NAME=Jarvis.exe"
+title %APP_NAME% Build
 
 :: Work from the project root so relative spec and dist paths resolve.
 pushd "%~dp0.."
@@ -11,7 +16,10 @@ if not exist "%JARVIS_PYTHON%" set "JARVIS_PYTHON=.venv-win\Scripts\python.exe"
 if not exist "%JARVIS_PYTHON%" set "JARVIS_PYTHON=.venv\Scripts\python.exe"
 if not exist "%JARVIS_PYTHON%" set "JARVIS_PYTHON=python"
 
-echo Building Jarvis with PyInstaller...
+:: Pass the app name to packaging\Jarvis.spec.
+set "JARVIS_APP_NAME=%APP_NAME%"
+
+echo Building %APP_NAME% with PyInstaller...
 "%JARVIS_PYTHON%" -m PyInstaller --noconfirm --clean packaging\Jarvis.spec
 if errorlevel 1 (
   echo Error: PyInstaller build failed. Install PyInstaller in the environment first.
@@ -20,10 +28,11 @@ if errorlevel 1 (
 )
 
 echo.
-echo Bundle created at dist\Jarvis\Jarvis.exe
-echo Reminder: run Inno Setup to create JarvisSetup.exe:
+echo Bundle created at dist\%APP_NAME%\%MY_APP_EXE_NAME%
+echo Reminder: run Inno Setup to create %OUTPUT_BASE_FILENAME%.exe:
 echo     iscc packaging\installer.iss
-echo The installer will be written to dist\JarvisSetup.exe
+echo The installer will be written to dist\%OUTPUT_BASE_FILENAME%.exe
+echo Update MyAppName, MyAppExeName, and OutputBaseFilename in packaging\installer.iss to match.
 
 popd
 endlocal

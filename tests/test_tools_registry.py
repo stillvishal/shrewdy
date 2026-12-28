@@ -51,6 +51,31 @@ def test_tool_definitions_expose_phase_three_tools():
         for item in registry.tool_definitions()
     }
 
+    remember_description = by_name["remember_fact"]["description"]
+    assert (
+        "REQUIRED whenever the user says 'remember', 'note that', "
+        "'my favorite', or shares a personal fact to keep across sessions. "
+        "Saves permanently to SQLite."
+    ) in remember_description
+    prompt = registry.tool_prompt()
+    assert "REQUIRED whenever the user says 'remember', 'note that'" in prompt
+    assert "Saves permanently to SQLite" not in prompt
+    assert "saves permanently to SQLite" in prompt
+    assert "call remember_fact first, then set_reminder" in prompt
+
+    set_reminder_description = by_name["set_reminder"]["description"]
+    assert "when='<day>'" in set_reminder_description
+    assert "default 09:00 AM" in set_reminder_description
+    assert "call this immediately" in set_reminder_description
+    when_description = by_name["set_reminder"]["parameters"]["properties"]["when"][
+        "description"
+    ]
+    assert "saturday" in when_description
+    assert "sat" in when_description
+    assert "tomorrow 18:42" in when_description
+    assert "retry once with a valid format" in prompt
+    assert "do NOT calculate the date yourself" in prompt
+
     remember = by_name["remember_fact"]["parameters"]
     assert remember["required"] == ["key", "value"]
     assert remember["properties"]["key"]["type"] == "string"
@@ -280,3 +305,28 @@ def test_execute_tool_non_string_name_is_unknown():
 
     assert outcome.ok is False
     assert "Unknown tool" in json.loads(outcome.content)["error"]
+
+
+def test_execute_launch_game_in_cloud_mode_skips_server_stop_and_signoff(
+    monkeypatch,
+):
+    from types import SimpleNamespace
+
+    calls = []
+
+    def fake_launch_game(game, *, stop_server=True):
+        calls.append((game, stop_server))
+        return {"status": "launched", "game": game}
+
+    monkeypatch.setattr(desktop, "launch_game", fake_launch_game)
+    services = SimpleNamespace(
+        settings=SimpleNamespace(backend_mode=lambda: "cloud")
+    )
+
+    outcome = registry.execute_tool(
+        "launch_game", {"game": "apex"}, services=services
+    )
+
+    assert outcome.ok is True
+    assert outcome.stops_server is False
+    assert calls == [("apex", False)]

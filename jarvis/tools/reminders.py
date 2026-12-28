@@ -2,7 +2,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..reminders import ReminderError, ReminderStore
+from ..reminders import (
+    ReminderClarificationRequired,
+    ReminderError,
+    ReminderStore,
+)
 from .desktop import ToolError
 
 
@@ -11,6 +15,17 @@ def set_reminder(
 ) -> dict[str, Any]:
     try:
         reminder = store.create(message, when)
+    except ReminderClarificationRequired as exc:
+        return {
+            "status": "needs_clarification",
+            "field": "when",
+            "question": str(exc),
+            "options": exc.options,
+            "message": " ".join(message.split())
+            if isinstance(message, str)
+            else message,
+            "when": when.strip() if isinstance(when, str) else when,
+        }
     except ReminderError as exc:
         raise ToolError(str(exc)) from exc
     return {

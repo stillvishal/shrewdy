@@ -3,7 +3,7 @@ import json
 import pytest
 import requests
 
-from jarvis.client import JarvisClient, JarvisError
+from jarvis.client import JarvisClient, JarvisError, resolve_backend_config
 
 
 class FakeResponse:
@@ -45,10 +45,12 @@ class FakeSession:
         self.exception = exception
         self.calls = []
 
-    def post(self, url, json=None, timeout=None, stream=False):
+    def post(self, url, json=None, timeout=None, stream=False, headers=None):
         call = {"url": url, "json": json, "timeout": timeout}
         if stream:
             call["stream"] = True
+        if headers:
+            call["headers"] = headers
         self.calls.append(call)
         if self.exception is not None:
             raise self.exception
@@ -453,3 +455,250 @@ def test_complete_resets_stale_timings_between_requests():
 
     assert client.last_timings is None
     assert client.last_usage is None
+
+
+def make_cloud_client(session=None, **overrides):
+    kwargs = {
+        "base_url": "https://api.example.com/v1/",
+        "model": "cloud-model",
+        "timeout": 15,
+        "backend_mode": "cloud",
+        "api_key": "sk-test-key",
+        "session": session or FakeSession(ok_response("Cloud reply.")),
+    }
+    kwargs.update(overrides)
+    return JarvisClient(**kwargs)
+
+
+def test_cloud_client_uses_openai_compatible_url_and_bearer_auth():
+    session = FakeSession(ok_response("Cloud reply."))
+    client = make_cloud_client(session)
+
+    reply = client.chat(
+        [{"role": "user", "content": "Hello"}],
+        temperature=0.3,
+        enable_thinking=True,
+    )
+
+    assert reply == "Cloud reply."
+    assert client.chat_url == "https://api.example.com/v1/chat/completions"
+    assert session.calls == [
+        {
+            "url": "https://api.example.com/v1/chat/completions",
+            "json": {
+                "model": "cloud-model",
+                "messages": [{"role": "user", "content": "Hello"}],
+                "temperature": 0.3,
+            },
+            "timeout": 15,
+            "headers": {"Authorization": "Bearer sk-test-key"},
+        }
+    ]
+
+
+def test_cloud_client_omits_llama_specific_tool_fields():
+    tool_calls = [
+        {
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": "launch_app", "arguments": '{"app": "chrome"}'},
+        }
+    ]
+    payload = {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": tool_calls,
+                }
+            }
+        ]
+    }
+    session = FakeSession(FakeResponse(payload))
+    client = make_cloud_client(session)
+    tools = [
+        {
+            "type": "function",
+            "function": {"name": "launch_app", "parameters": {"type": "object"}},
+        }
+    ]
+
+    message = client.complete(
+        [{"role": "user", "content": "open chrome"}],
+        tools=tools,
+        temperature=0.1,
+    )
+
+    request_json = session.calls[0]["json"]
+    assert request_json == {
+        "model": "cloud-model",
+        "messages": [{"role": "user", "content": "open chrome"}],
+        "temperature": 0.1,
+        "tools": tools,
+        "tool_choice": "auto",
+    }
+    assert "chat_template_kwargs" not in request_json
+    assert "parallel_tool_calls" not in request_json
+    assert message["tool_calls"] == tool_calls
+
+
+def test_cloud_streaming_omits_thinking_and_stream_options_and_buffers_tools():
+    lines = [
+        sse(
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "content": "Checking"
+                        }
+                    }
+                ]
+            }
+        ).encode("utf-8"),
+        sse(
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call_9",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "list_reminders",
+                                        "arguments": "{}",
+                                    },
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        ).encode("utf-8"),
+        b"data: [DONE]",
+    ]
+    response = FakeStreamResponse(lines)
+    session = FakeSession(response)
+    client = make_cloud_client(session)
+    chunks = []
+
+    message = client.stream_complete(
+        [{"role": "user", "content": "list reminders"}],
+        enable_thinking=True,
+        on_token=chunks.append,
+    )
+
+    assert chunks == ["Checking"]
+    assert session.calls[0]["url"] == (
+        "https://api.example.com/v1/chat/completions"
+    )
+    assert session.calls[0]["headers"] == {
+        "Authorization": "Bearer sk-test-key"
+    }
+    request_json = session.calls[0]["json"]
+    assert request_json["stream"] is True
+    assert "chat_template_kwargs" not in request_json
+    assert "stream_options" not in request_json
+    assert message == {
+        "role": "assistant",
+        "content": "Checking",
+        "tool_calls": [
+            {
+                "id": "call_9",
+                "type": "function",
+                "function": {"name": "list_reminders", "arguments": "{}"},
+            }
+        ],
+    }
+    assert response.closed is True
+
+
+def test_cloud_client_records_usage_without_llama_timings():
+    payload = {
+        "choices": [{"message": {"role": "assistant", "content": "Done."}}],
+        "usage": {"completion_tokens": 12},
+    }
+    client = make_cloud_client(FakeSession(FakeResponse(payload)))
+
+    message = client.complete([{"role": "user", "content": "Hi"}])
+
+    assert message == {"role": "assistant", "content": "Done."}
+    assert client.last_timings is None
+    assert client.last_usage == {"completion_tokens": 12}
+
+
+@pytest.mark.parametrize(
+    ("overrides", "fragment"),
+    [
+        ({"base_url": ""}, "base URL"),
+        ({"api_key": ""}, "API key"),
+        ({"model": ""}, "model"),
+    ],
+)
+def test_cloud_client_requires_configured_endpoint_fields(overrides, fragment):
+    client = make_cloud_client(**overrides)
+
+    with pytest.raises(JarvisError, match=fragment):
+        client.complete([{"role": "user", "content": "Hi"}])
+
+
+def test_cloud_client_connection_errors_mention_cloud_api():
+    session = FakeSession(exception=requests.ConnectionError("offline"))
+    client = make_cloud_client(session)
+
+    with pytest.raises(JarvisError, match="Cloud API"):
+        client.complete([{"role": "user", "content": "Hi"}])
+
+
+def test_resolve_backend_config_defaults_local_and_uses_cloud_settings():
+    local = resolve_backend_config(
+        {"backend_mode": "local"},
+        timeout=7,
+        fallback_base_url="http://127.0.0.1:9999/",
+        fallback_model="local-model",
+    )
+    assert local == {
+        "backend_mode": "local",
+        "base_url": "http://127.0.0.1:9999",
+        "model": "local-model",
+        "timeout": 7,
+        "api_key": "",
+    }
+
+    cloud = resolve_backend_config(
+        {
+            "backend_mode": "cloud",
+            "api_base_url": "https://openrouter.ai/api/v1/",
+            "api_key": " sk-or-key ",
+            "api_model": "openai/gpt-4o-mini",
+        },
+        timeout=7,
+    )
+    assert cloud == {
+        "backend_mode": "cloud",
+        "base_url": "https://openrouter.ai/api/v1",
+        "model": "openai/gpt-4o-mini",
+        "timeout": 7,
+        "api_key": "sk-or-key",
+    }
+
+    class Store:
+        def backend_mode(self):
+            return "cloud"
+
+        def api_base_url(self):
+            return "https://api.openai.com/v1"
+
+        def api_key(self):
+            return "sk-store"
+
+        def api_model(self):
+            return "gpt-4o-mini"
+
+    from_store = resolve_backend_config(Store())
+    assert from_store["backend_mode"] == "cloud"
+    assert from_store["base_url"] == "https://api.openai.com/v1"
+    assert from_store["api_key"] == "sk-store"
+    assert from_store["model"] == "gpt-4o-mini"

@@ -28,7 +28,7 @@ import requests
 import uvicorn
 
 from jarvis.config import get_data_dir, get_db_path, is_frozen
-from jarvis.settings import resolve_model_path
+from jarvis.settings import resolve_icon_file, resolve_model_path
 from jarvis.storage import Database
 
 HOST = "127.0.0.1"
@@ -131,6 +131,58 @@ def _settings_value(settings: Any, key: str) -> str:
     return raw.strip().strip('"')
 
 
+def normalize_window_title(value: Any) -> str:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return WINDOW_TITLE
+
+
+def get_window_title(settings: Any = None) -> str:
+    """Return the configured assistant name for the native window title."""
+    resolved = _load_desktop_settings() if settings is None else settings
+    return normalize_window_title(_settings_value(resolved, "assistant_name"))
+
+
+resolve_window_title = get_window_title
+
+
+def get_window_icon_path(settings: Any = None) -> str | None:
+    """Resolve a configured window icon, falling back to packaging/jarvis.ico."""
+    resolved = _load_desktop_settings() if settings is None else settings
+    configured = resolve_icon_file(
+        _settings_value(resolved, "window_icon_path")
+    )
+    if configured is not None:
+        return str(configured)
+    candidates = [PROJECT_ROOT / "packaging" / "jarvis.ico"]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "packaging" / "jarvis.ico")
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+class _WindowTitleBridge:
+    """pywebview js_api bridge used by the UI to update the native title."""
+
+    def __init__(self) -> None:
+        self.window: Any = None
+        self.title = WINDOW_TITLE
+
+    def set_title(self, title: Any) -> str:
+        cleaned = normalize_window_title(title)
+        self.title = cleaned
+        setter = getattr(self.window, "set_title", None)
+        if callable(setter):
+            try:
+                setter(cleaned)
+            except Exception:
+                pass
+        return cleaned
+
+
 def _executable_command(executable: str) -> list[str]:
     """Build the llama command list for an explicit executable path."""
     path = Path(executable).expanduser()
@@ -171,6 +223,17 @@ def maybe_start_llama_server(
     already listening or startup was skipped/failed. Never raises and never
     waits for the model to finish loading.
     """
+    resolved_settings = (
+        _load_desktop_settings() if settings is None else settings
+    )
+    backend_mode = _settings_value(resolved_settings, "backend_mode").lower()
+    if backend_mode == "cloud":
+        log_message(
+            "Cloud API mode enabled; skipped llama-server auto-start.",
+            log_path=log_path,
+        )
+        return None
+
     if is_port_listening():
         log_message(
             f"llama-server: port {LLAMA_PORT} is already listening; skipped "
@@ -179,9 +242,6 @@ def maybe_start_llama_server(
         )
         return None
 
-    resolved_settings = (
-        _load_desktop_settings() if settings is None else settings
-    )
     configured_server = _settings_value(
         resolved_settings, "llama_server_path"
     )
@@ -449,13 +509,32 @@ def _load_webview() -> Any:
 def launch_window(
     url: str,
     *,
-    title: str = WINDOW_TITLE,
+    title: str | None = None,
     width: int = WINDOW_WIDTH,
     height: int = WINDOW_HEIGHT,
 ) -> None:
     """Open the native pywebview window pointing at the local server."""
+    resolved_title = (
+        get_window_title() if title is None else normalize_window_title(title)
+    )
+    icon_path = get_window_icon_path()
     gui = _load_webview()
-    gui.create_window(title=title, url=url, width=width, height=height)
+    bridge = _WindowTitleBridge()
+    window = gui.create_window(
+        title=resolved_title,
+        url=url,
+        width=width,
+        height=height,
+        js_api=bridge,
+    )
+    bridge.window = window
+    bridge.title = resolved_title
+    if icon_path:
+        try:
+            gui.start(icon=icon_path)
+            return
+        except TypeError:
+            pass
     gui.start()
 
 

@@ -776,3 +776,183 @@ def test_tool_errors_for_storage_tools_are_returned_to_model(tmp_path):
     tool_message = client.calls[1]["messages"][-1]
     assert "future" in json.loads(tool_message["content"])["error"]
     assert services.reminders.list_pending() == []
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected_due"),
+    [
+        ("AM", "2026-12-28T00:30:00+00:00"),
+        ("pm", "2026-12-28T12:30:00+00:00"),
+    ],
+)
+def test_bare_ampm_followup_after_clarification_saves_reminder(
+    tmp_path, reply, expected_due
+):
+    db = Database(tmp_path / "jarvis.db")
+    db.initialize()
+    fixed = datetime(2026, 12, 28, 0, 0, tzinfo=timezone.utc)
+    services = JarvisServices.from_database(db, clock=lambda: fixed)
+    client = FakeClient(
+        [
+            tool_call(
+                "set_reminder",
+                {"message": "for a present", "when": "12 30"},
+                call_id="remind_clarify",
+            ),
+            assistant("Should that be 12:30 AM or 12:30 PM?"),
+        ]
+    )
+
+    code, outputs, errors = run_cli(
+        client,
+        ["its about for a present", reply, "exit"],
+        services=services,
+    )
+
+    assert code == 0
+    assert errors == []
+    # The deterministic AM/PM follow-up resolves and saves without another
+    # model call, so the 4B model cannot hallucinate a reminder save.
+    assert len(client.calls) == 2
+    assert outputs.count("[tool: set_reminder]") == 2
+    assert any("Reminder set for" in line for line in outputs)
+    pending = services.reminders.list_pending()
+    assert len(pending) == 1
+    assert pending[0].message == "for a present"
+    assert services.reminders.format_local(pending[0].due_at) == expected_due
+    assert services.session_state.get("pending_reminder_clarification") is None
+
+
+def test_deterministic_bare_time_reminder_asks_am_pm_without_llm(tmp_path):
+    db = Database(tmp_path / "jarvis.db")
+    db.initialize()
+    fixed = datetime(2026, 12, 28, 10, 0, tzinfo=timezone.utc)
+    services = JarvisServices.from_database(db, clock=lambda: fixed)
+    client = FakeClient([assistant("SHOULD NOT BE CALLED")])
+
+    code, outputs, errors = run_cli(
+        client,
+        ["set a reminder for 12 35", "exit"],
+        services=services,
+    )
+
+    assert code == 0
+    assert errors == []
+    assert client.calls == []
+    assert outputs.count("[tool: set_reminder]") == 1
+    assert any("12:35 AM" in line and "12:35 PM" in line for line in outputs)
+    pending = services.session_state.get("pending_reminder_clarification")
+    assert pending is not None
+    assert pending["when"] == "12 35"
+    assert pending["options"] == ["12:35 AM", "12:35 PM"]
+    assert services.reminders.list_pending() == []
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected_due"),
+    [
+        ("AM", "2026-12-28T00:35:00+00:00"),
+        ("PM", "2026-12-28T12:35:00+00:00"),
+    ],
+)
+def test_deterministic_bare_time_followup_saves_without_llm(
+    tmp_path, reply, expected_due
+):
+    db = Database(tmp_path / "jarvis.db")
+    db.initialize()
+    fixed = datetime(2026, 12, 28, 0, 0, tzinfo=timezone.utc)
+    services = JarvisServices.from_database(db, clock=lambda: fixed)
+    client = FakeClient([])
+
+    code, outputs, errors = run_cli(
+        client,
+        ["set a reminder for 12 35", reply, "exit"],
+        services=services,
+    )
+
+    assert code == 0
+    assert errors == []
+    assert client.calls == []
+    assert outputs.count("[tool: set_reminder]") == 2
+    assert any("Reminder set for" in line for line in outputs)
+    pending = services.reminders.list_pending()
+    assert len(pending) == 1
+    assert pending[0].message == "Reminder"
+    assert services.reminders.format_local(pending[0].due_at) == expected_due
+    assert services.session_state.get("pending_reminder_clarification") is None
+
+
+def test_main_uses_persisted_cloud_backend_settings(monkeypatch, tmp_path):
+    db_path = tmp_path / "jarvis.db"
+    db = Database(db_path)
+    db.initialize()
+    db.set_setting("backend_mode", "cloud")
+    db.set_setting("api_base_url", "https://openrouter.ai/api/v1")
+    db.set_setting("api_key", "sk-or-key")
+    db.set_setting("api_model", "openai/gpt-4o-mini")
+    monkeypatch.setenv("JARVIS_DB_PATH", str(db_path))
+    captured = {}
+
+    class CapturingClient:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr(cli, "JarvisClient", CapturingClient)
+    monkeypatch.setattr(cli, "run_cli", lambda *args, **kwargs: 0)
+
+    assert (
+        cli.main(
+            [
+                "--base-url",
+                "http://127.0.0.1:19999",
+                "--model",
+                "ignored-model",
+                "--timeout",
+                "5",
+            ]
+        )
+        == 0
+    )
+    assert captured == {
+        "base_url": "https://openrouter.ai/api/v1",
+        "model": "openai/gpt-4o-mini",
+        "timeout": 5.0,
+        "backend_mode": "cloud",
+        "api_key": "sk-or-key",
+    }
+
+
+def test_main_uses_local_backend_by_default_and_keeps_cli_flags(
+    monkeypatch, tmp_path
+):
+    db_path = tmp_path / "jarvis.db"
+    monkeypatch.setenv("JARVIS_DB_PATH", str(db_path))
+    captured = {}
+
+    class CapturingClient:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr(cli, "JarvisClient", CapturingClient)
+    monkeypatch.setattr(cli, "run_cli", lambda *args, **kwargs: 0)
+
+    assert (
+        cli.main(
+            [
+                "--base-url",
+                "http://127.0.0.1:19331/",
+                "--model",
+                "local-model",
+                "--timeout",
+                "7",
+            ]
+        )
+        == 0
+    )
+    assert captured == {
+        "base_url": "http://127.0.0.1:19331",
+        "model": "local-model",
+        "timeout": 7.0,
+        "backend_mode": "local",
+        "api_key": "",
+    }

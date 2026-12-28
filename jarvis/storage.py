@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 DEFAULT_SETTINGS = {
     "assistant_name": "Jarvis",
@@ -14,6 +14,15 @@ DEFAULT_SETTINGS = {
     "model_path": "",
     "llama_server_path": "",
     "setup_completed": "false",
+    "window_icon_path": "",
+    "avatar_mode": "animated",
+    "avatar_dir": "",
+    "avatar_idle_path": "",
+    "avatar_typing_path": "",
+    "backend_mode": "local",
+    "api_base_url": "",
+    "api_key": "",
+    "api_model": "",
 }
 
 SETTINGS_SCHEMA_SQL = """
@@ -41,7 +50,8 @@ CREATE TABLE IF NOT EXISTS reminders (
     claimed_at TEXT,
     fired_at TEXT,
     attempts INTEGER NOT NULL DEFAULT 0,
-    last_error TEXT
+    last_error TEXT,
+    completed_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_reminders_status_due
@@ -113,6 +123,18 @@ class Database:
             if version < 2:
                 connection.executescript(SETTINGS_SCHEMA_SQL)
                 version = 2
+            if version < 3:
+                reminder_columns = {
+                    row["name"]
+                    for row in connection.execute(
+                        "PRAGMA table_info(reminders)"
+                    ).fetchall()
+                }
+                if "completed_at" not in reminder_columns:
+                    connection.execute(
+                        "ALTER TABLE reminders ADD COLUMN completed_at TEXT"
+                    )
+                version = 3
             # Always ensure the settings table exists for older databases, then
             # seed defaults only when a key is missing.
             connection.executescript(SETTINGS_SCHEMA_SQL)

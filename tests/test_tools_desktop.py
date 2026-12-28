@@ -668,3 +668,19 @@ def test_launch_game_open_failure_marks_server_stopped(windows, run, monkeypatch
 
     assert excinfo.value.stops_server is True
     assert "could not launch apex" in str(excinfo.value)
+
+
+def test_launch_game_can_skip_stopping_llama_in_cloud_mode(
+    windows, run, monkeypatch
+):
+    opened = []
+    monkeypatch.setattr(desktop.os, "startfile", opened.append, raising=False)
+
+    result = desktop.launch_game("apex", stop_server=False)
+
+    assert run == []
+    assert opened == ["steam://rungameid/1172470"]
+    assert result["status"] == "launched"
+    assert result["llama_server"]["stopped"] is False
+    assert result["llama_server"]["skipped"] is True
+    assert "Cloud API mode" in result["llama_server"]["detail"]

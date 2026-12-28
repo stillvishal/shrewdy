@@ -19,21 +19,23 @@ import time
 import warnings
 from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 from uuid import uuid4
 
 import numpy as np
 import requests
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, field_validator
 
 from .. import cli as cli_module
 from ..cli import run_turn as _imported_run_turn
 from ..cli import strip_markdown
-from ..client import JarvisClient
+from ..client import JarvisClient, resolve_backend_config
 from ..config import (
     get_base_url,
     get_db_path,
@@ -45,19 +47,39 @@ from ..config import (
     get_wake_threshold,
     get_wake_word,
 )
+from ..notify import default_notifier
+from ..poller import BackgroundReminderPoller
 from ..prompt import Message
+from ..reminders import ReminderWorker
 from ..services import JarvisServices
 from ..settings import (
+    AVATAR_EXTENSIONS,
+    AVATAR_MODES,
+    BACKEND_MODES,
+    DEFAULT_API_BASE_URL,
+    DEFAULT_API_KEY,
+    DEFAULT_API_MODEL,
     DEFAULT_ASSISTANT_NAME,
+    DEFAULT_AVATAR_DIR,
+    DEFAULT_AVATAR_IDLE_PATH,
+    DEFAULT_AVATAR_MODE,
+    DEFAULT_AVATAR_TYPING_PATH,
+    DEFAULT_BACKEND_MODE,
     DEFAULT_LLAMA_SERVER_PATH,
     DEFAULT_MODEL_PATH,
     DEFAULT_SETUP_COMPLETED,
     DEFAULT_WAKE_WORD_MODEL,
     DEFAULT_WAKE_WORD_THRESHOLD,
+    DEFAULT_WINDOW_ICON_PATH,
+    ICON_EXTENSIONS,
     SettingsStore,
+    is_masked_api_key,
+    mask_api_key,
+    resolve_avatar_asset,
+    resolve_icon_file,
 )
 from ..storage import Database
-from ..thinking import should_enable_thinking
+from ..thinking import normalize_think_mode, resolve_enable_thinking
 from ..voice import loop as voice_loop_module
 from ..voice.audio import SAMPLE_RATE, AudioCapture
 from ..voice.errors import VoiceError
@@ -595,11 +617,20 @@ class ServerState:
         self._dictation_wake_paused = False
         self._init_lock = threading.Lock()
         self._db_path: Path | None = None
-        self._client_config: tuple[str, str, float] | None = None
+        self._client_config: dict[str, Any] | None = None
         if voice is not None:
             self.voice = voice
         else:
             self.voice = VoiceController(self._build_voice_loop)
+
+    def _backend_config(self, services: Any) -> dict[str, Any]:
+        settings_store = getattr(services, "settings", None)
+        return resolve_backend_config(
+            settings_store,
+            timeout=get_timeout(),
+            fallback_base_url=get_base_url(),
+            fallback_model=get_model(),
+        )
 
     def ensure_ready(self) -> tuple[Any, Any]:
         with self._init_lock:
@@ -611,12 +642,14 @@ class ServerState:
                     self.services = JarvisServices.from_database(db)
                     self._db_path = db_path
             if not self._injected_client:
-                config = (get_base_url(), get_model(), get_timeout())
+                config = self._backend_config(self.services)
                 if self.client is None or self._client_config != config:
                     self.client = JarvisClient(
-                        base_url=config[0],
-                        model=config[1],
-                        timeout=config[2],
+                        base_url=config["base_url"],
+                        model=config["model"],
+                        timeout=config["timeout"],
+                        backend_mode=config["backend_mode"],
+                        api_key=config["api_key"],
                     )
                     self._client_config = config
             return self.client, self.services
@@ -770,6 +803,11 @@ def _settings_payload(store: Any) -> dict[str, Any]:
     setup_completed = str(
         values.get("setup_completed", DEFAULT_SETUP_COMPLETED)
     ).strip().lower() in {"1", "true", "yes", "on"}
+    backend_mode = str(
+        values.get("backend_mode", DEFAULT_BACKEND_MODE)
+    ).strip().lower()
+    if backend_mode != "cloud":
+        backend_mode = "local"
     return {
         "assistant_name": values.get("assistant_name", DEFAULT_ASSISTANT_NAME),
         "wake_word_model": values.get(
@@ -781,6 +819,21 @@ def _settings_payload(store: Any) -> dict[str, Any]:
             "llama_server_path", DEFAULT_LLAMA_SERVER_PATH
         ),
         "setup_completed": setup_completed,
+        "window_icon_path": values.get(
+            "window_icon_path", DEFAULT_WINDOW_ICON_PATH
+        ),
+        "avatar_mode": values.get("avatar_mode", DEFAULT_AVATAR_MODE),
+        "avatar_dir": values.get("avatar_dir", DEFAULT_AVATAR_DIR),
+        "avatar_idle_path": values.get(
+            "avatar_idle_path", DEFAULT_AVATAR_IDLE_PATH
+        ),
+        "avatar_typing_path": values.get(
+            "avatar_typing_path", DEFAULT_AVATAR_TYPING_PATH
+        ),
+        "backend_mode": backend_mode,
+        "api_base_url": values.get("api_base_url", DEFAULT_API_BASE_URL),
+        "api_key": mask_api_key(values.get("api_key", DEFAULT_API_KEY)),
+        "api_model": values.get("api_model", DEFAULT_API_MODEL),
     }
 
 
@@ -830,14 +883,28 @@ def _sse(payload: dict[str, Any]) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
-def _positive_float(value: Any) -> float | None:
+def _nonnegative_float(value: Any) -> float | None:
     if isinstance(value, bool):
         return None
     try:
         number = float(value)
     except (TypeError, ValueError):
         return None
-    if not math.isfinite(number) or number <= 0:
+    if not math.isfinite(number) or number < 0:
+        return None
+    return number
+
+
+def _nonnegative_int(value: Any) -> int | None:
+    number = _nonnegative_float(value)
+    if number is None:
+        return None
+    return int(round(number))
+
+
+def _positive_float(value: Any) -> float | None:
+    number = _nonnegative_float(value)
+    if number is None or number <= 0:
         return None
     return number
 
@@ -856,12 +923,46 @@ def _estimate_completion_tokens(reply: str) -> int:
     return max(1, (len(reply) + 3) // 4)
 
 
+def _timing_breakdown(
+    timings: Any, elapsed_seconds: float
+) -> dict[str, Any]:
+    """Extract llama-server timing fields plus full-turn wall-clock seconds."""
+    breakdown: dict[str, Any] = {}
+    if isinstance(timings, dict):
+        prompt_n = _nonnegative_int(timings.get("prompt_n"))
+        if prompt_n is not None:
+            breakdown["prompt_n"] = prompt_n
+        prompt_ms = _nonnegative_float(timings.get("prompt_ms"))
+        if prompt_ms is not None:
+            breakdown["prompt_ms"] = prompt_ms
+        prompt_per_second = _nonnegative_float(
+            timings.get("prompt_per_second")
+        )
+        if prompt_per_second is not None:
+            breakdown["prompt_per_second"] = prompt_per_second
+        predicted_n = _nonnegative_int(timings.get("predicted_n"))
+        if predicted_n is not None:
+            breakdown["predicted_n"] = predicted_n
+        predicted_ms = _nonnegative_float(timings.get("predicted_ms"))
+        if predicted_ms is not None:
+            breakdown["predicted_ms"] = predicted_ms
+        predicted_per_second = _nonnegative_float(
+            timings.get("predicted_per_second")
+        )
+        if predicted_per_second is not None:
+            breakdown["predicted_per_second"] = predicted_per_second
+    total_seconds = _nonnegative_float(elapsed_seconds)
+    if total_seconds is not None:
+        breakdown["total_seconds"] = round(total_seconds, 3)
+    return breakdown
+
+
 def _compute_turn_metrics(
     client: Any,
     reply: str,
     elapsed_seconds: float,
 ) -> dict[str, Any] | None:
-    """Build {tok_s, tokens} from llama-server timings, else estimate it."""
+    """Build aggregate metrics plus llama-server timing breakdown."""
     timings = getattr(client, "last_timings", None)
     usage = getattr(client, "last_usage", None)
     usage_tokens = None
@@ -877,22 +978,73 @@ def _compute_turn_metrics(
         tokens = usage_tokens
     if tokens is None:
         tokens = _estimate_completion_tokens(reply)
+    breakdown = _timing_breakdown(timings, elapsed_seconds)
     if tok_s is not None:
-        return {"tok_s": round(tok_s, 1), "tokens": int(tokens or 0)}
+        metrics: dict[str, Any] = {
+            "tok_s": round(tok_s, 1),
+            "tokens": int(tokens or 0),
+        }
+        if breakdown:
+            metrics["timings"] = breakdown
+        return metrics
 
     elapsed = _positive_float(elapsed_seconds)
     if elapsed is None or tokens <= 0:
         return None
-    return {"tok_s": round(tokens / elapsed, 1), "tokens": int(tokens)}
+    metrics = {"tok_s": round(tokens / elapsed, 1), "tokens": int(tokens)}
+    if breakdown:
+        metrics["timings"] = breakdown
+    return metrics
 
 
 class ChatRequest(BaseModel):
     message: str
     think: bool | None = None
 
+    @field_validator("think", mode="before")
+    @classmethod
+    def normalize_think(cls, value: Any) -> bool | None:
+        return normalize_think_mode(value)
+
+
+class ReminderCompleteRequest(BaseModel):
+    completed: bool | None = None
+
 
 class VoiceToggleRequest(BaseModel):
     enabled: bool | None = None
+
+
+def _validate_icon_setting(value: str | None) -> str:
+    if value is None:
+        raise ValueError("Window icon path must be a string.")
+    cleaned = value.strip().strip('"')
+    if not cleaned:
+        return ""
+    candidate = Path(cleaned).expanduser()
+    if candidate.is_dir():
+        return cleaned
+    if candidate.suffix.lower() not in ICON_EXTENSIONS:
+        raise ValueError("Window icon must be a .ico or .png file.")
+    if not candidate.is_file():
+        raise ValueError(f"Window icon file does not exist: {cleaned}")
+    return cleaned
+
+
+def _validate_avatar_file_setting(value: str | None, label: str) -> str:
+    if value is None:
+        raise ValueError(f"{label} must be a string.")
+    cleaned = value.strip().strip('"')
+    if not cleaned:
+        return ""
+    candidate = Path(cleaned).expanduser()
+    if candidate.suffix.lower() not in AVATAR_EXTENSIONS:
+        raise ValueError(
+            f"{label} must be one of: {', '.join(AVATAR_EXTENSIONS)}."
+        )
+    if not candidate.is_file():
+        raise ValueError(f"{label} file does not exist: {cleaned}")
+    return cleaned
 
 
 class SettingsUpdate(BaseModel):
@@ -902,6 +1054,15 @@ class SettingsUpdate(BaseModel):
     model_path: str | None = None
     llama_server_path: str | None = None
     setup_completed: bool | str | None = None
+    window_icon_path: str | None = None
+    avatar_mode: str | None = None
+    avatar_dir: str | None = None
+    avatar_idle_path: str | None = None
+    avatar_typing_path: str | None = None
+    backend_mode: str | None = None
+    api_base_url: str | None = None
+    api_key: str | None = None
+    api_model: str | None = None
 
     @field_validator("assistant_name")
     @classmethod
@@ -982,6 +1143,87 @@ class SettingsUpdate(BaseModel):
                 return False
         raise ValueError("setup_completed must be a boolean.")
 
+    @field_validator("window_icon_path")
+    @classmethod
+    def validate_window_icon_path(cls, value: str | None) -> str:
+        return _validate_icon_setting(value)
+
+    @field_validator("avatar_mode")
+    @classmethod
+    def validate_avatar_mode(cls, value: str | None) -> str:
+        if not isinstance(value, str):
+            raise ValueError("avatar_mode must be 'animated' or 'photo'.")
+        normalized = value.strip().lower()
+        if normalized not in AVATAR_MODES:
+            raise ValueError("avatar_mode must be 'animated' or 'photo'.")
+        return normalized
+
+    @field_validator("avatar_dir")
+    @classmethod
+    def validate_avatar_dir(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("avatar_dir must be a string.")
+        cleaned = value.strip().strip('"')
+        if not cleaned:
+            return ""
+        candidate = Path(cleaned).expanduser()
+        if not candidate.is_dir():
+            raise ValueError(f"Avatar directory does not exist: {cleaned}")
+        return cleaned
+
+    @field_validator("avatar_idle_path")
+    @classmethod
+    def validate_avatar_idle_path(cls, value: str | None) -> str:
+        return _validate_avatar_file_setting(value, "Idle avatar")
+
+    @field_validator("avatar_typing_path")
+    @classmethod
+    def validate_avatar_typing_path(cls, value: str | None) -> str:
+        return _validate_avatar_file_setting(value, "Typing avatar")
+
+    @field_validator("backend_mode")
+    @classmethod
+    def validate_backend_mode(cls, value: str | None) -> str:
+        if not isinstance(value, str):
+            raise ValueError("backend_mode must be 'local' or 'cloud'.")
+        normalized = value.strip().lower()
+        if normalized not in BACKEND_MODES:
+            raise ValueError("backend_mode must be 'local' or 'cloud'.")
+        return normalized
+
+    @field_validator("api_base_url")
+    @classmethod
+    def validate_api_base_url(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("api_base_url must be a string.")
+        cleaned = value.strip().rstrip("/")
+        if not cleaned:
+            return ""
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError(
+                "api_base_url must start with http:// or https://."
+            )
+        return cleaned
+
+    @field_validator("api_key")
+    @classmethod
+    def validate_api_key(cls, value: str | None) -> str:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("api_key must be a string.")
+        return value.strip()
+
+    @field_validator("api_model")
+    @classmethod
+    def validate_api_model(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("api_model must be a string.")
+        if not isinstance(value, str):
+            raise ValueError("api_model must be a string.")
+        return value.strip()
+
 
 class BrowseFileRequest(BaseModel):
     type: str = "gguf"
@@ -995,6 +1237,37 @@ class BrowseFileRequest(BaseModel):
         return cleaned
 
 
+def _reminder_payload(
+    store: Any, reminder: Any, now: datetime
+) -> dict[str, Any]:
+    completed = reminder.completed_at is not None
+    overdue = (
+        not completed
+        and reminder.status != "cancelled"
+        and reminder.due_at <= now
+    )
+    if completed:
+        display_status = "completed"
+    elif overdue:
+        display_status = "overdue"
+    else:
+        display_status = reminder.status
+    return {
+        "id": reminder.id,
+        "message": reminder.message,
+        "due_at": store.format_local(reminder.due_at),
+        "status": display_status,
+        "db_status": reminder.status,
+        "completed": completed,
+        "overdue": overdue,
+        "completed_at": (
+            store.format_local(reminder.completed_at)
+            if reminder.completed_at is not None
+            else None
+        ),
+    }
+
+
 def create_app(
     *,
     client: Any = None,
@@ -1006,6 +1279,8 @@ def create_app(
     voice_loop_factory: Callable[[], Any] | None = None,
     upload_dir: Path | None = None,
     dictation_thread_factory: Callable[..., Any] | None = None,
+    enable_reminder_poller: bool = False,
+    reminder_poller_factory: Callable[[Any], Any] | None = None,
 ) -> FastAPI:
     """Build a Jarvis FastAPI app, optionally with injected test doubles."""
     state = ServerState(
@@ -1022,8 +1297,33 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        yield
-        state.stop_voice()
+        reminder_poller: Any = None
+        if enable_reminder_poller:
+            try:
+                _client, services_obj = state.ensure_ready()
+                store = getattr(services_obj, "reminders", None)
+                if store is not None:
+                    if reminder_poller_factory is not None:
+                        reminder_poller = reminder_poller_factory(store)
+                    else:
+                        worker = ReminderWorker(store, default_notifier())
+                        reminder_poller = BackgroundReminderPoller(worker)
+                    start = getattr(reminder_poller, "start", None)
+                    if callable(start):
+                        start()
+            except Exception:
+                reminder_poller = None
+        try:
+            yield
+        finally:
+            if reminder_poller is not None:
+                stop = getattr(reminder_poller, "stop", None)
+                if callable(stop):
+                    try:
+                        stop()
+                    except Exception:
+                        pass
+            state.stop_voice()
 
     app = FastAPI(title="Jarvis", version="0.1.0", lifespan=lifespan)
     app.state.jarvis = state
@@ -1031,10 +1331,40 @@ def create_app(
 
     @app.get("/health")
     def health() -> dict[str, Any]:
-        reachable = state.llama_reachable()
+        backend_mode = "local"
+        api_model = ""
+        cloud_ready = False
+        try:
+            store = state.settings_store()
+            backend_mode = store.backend_mode()
+            if backend_mode == "cloud":
+                api_model = store.api_model()
+                cloud_ready = bool(
+                    store.api_base_url() and store.api_key() and api_model
+                )
+        except Exception:
+            backend_mode = "local"
+            api_model = ""
+            cloud_ready = False
         voice_payload = _voice_status_payload(state.voice, state.wake_word())
+        if backend_mode == "cloud":
+            return {
+                "status": "ok",
+                "backend_mode": "cloud",
+                "api_model": api_model,
+                "cloud_ready": cloud_ready,
+                "llama_server": False,
+                "llama_reachable": False,
+                "llama_url": get_base_url(),
+                "llama_status": "disabled",
+                "voice_active": voice_payload["active"],
+            }
+        reachable = state.llama_reachable()
         return {
             "status": "ok",
+            "backend_mode": "local",
+            "api_model": "",
+            "cloud_ready": False,
             "llama_server": reachable,
             "llama_reachable": reachable,
             "llama_url": get_base_url(),
@@ -1047,10 +1377,7 @@ def create_app(
         message = payload.message.strip()
         if not message:
             raise HTTPException(status_code=400, detail="Message must not be empty.")
-        if payload.think is None:
-            enable_thinking = should_enable_thinking(message)
-        else:
-            enable_thinking = bool(payload.think)
+        enable_thinking = resolve_enable_thinking(message, payload.think)
         try:
             client_obj, services_obj = state.ensure_ready()
         except Exception as exc:
@@ -1142,8 +1469,13 @@ def create_app(
     @app.post("/chat/upload")
     def chat_upload(
         message: str = Form(default=""),
+        think: str | None = Form(default=None),
         files: list[UploadFile] = File(default=[]),
     ) -> dict[str, Any]:
+        try:
+            think_override = normalize_think_mode(think)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         uploads = list(files or [])
         message_text = (message or "").strip()
         if not uploads and not message_text:
@@ -1185,10 +1517,16 @@ def create_app(
             )
         else:
             turn_input = visible_message
-        enable_thinking = should_enable_thinking(visible_message)
+        enable_thinking = resolve_enable_thinking(visible_message, think_override)
 
         shared_history = state.history
         shared_lock = state.lock
+        tool_events: list[str] = []
+
+        def on_tool(line: Any) -> None:
+            if isinstance(line, str) and line:
+                tool_events.append(line)
+
         try:
             with shared_lock:
                 turn_runner = _resolve_run_turn()
@@ -1199,6 +1537,7 @@ def create_app(
                     turn_input,
                     services=services_obj,
                     enable_thinking=enable_thinking,
+                    on_tool=on_tool,
                 )
                 elapsed = time.monotonic() - started_at
                 reply = strip_markdown(result.reply)
@@ -1218,6 +1557,7 @@ def create_app(
         return {
             "reply": reply,
             "attachments": attachment_records,
+            "tools": tool_events,
             "meta": {"thinking": enable_thinking},
             "metrics": metrics,
         }
@@ -1381,6 +1721,10 @@ def create_app(
                 value = str(float(value))
             elif key == "setup_completed":
                 value = "true" if value else "false"
+            elif key == "api_key":
+                if is_masked_api_key(value):
+                    continue
+                value = str(value).strip()
             store.set_setting(key, value)
         restart_required = any(
             key in updates and updates[key] != before.get(key)
@@ -1392,6 +1736,52 @@ def create_app(
         if restart_required:
             result["restart_required"] = True
         return result
+
+    @app.get("/assets/custom-avatar")
+    def custom_avatar(kind: str = "idle") -> FileResponse:
+        normalized = kind.strip().lower() if isinstance(kind, str) else ""
+        if normalized not in {"idle", "typing"}:
+            raise HTTPException(
+                status_code=400,
+                detail="kind must be 'idle' or 'typing'.",
+            )
+        try:
+            store = state.settings_store()
+            path = resolve_avatar_asset(
+                normalized,
+                mode=store.avatar_mode(),
+                idle_path=store.avatar_idle_path(),
+                typing_path=store.avatar_typing_path(),
+                avatar_dir=store.avatar_dir(),
+            )
+        except Exception:
+            path = None
+        if (
+            path is None
+            or not path.is_file()
+            or path.suffix.lower() not in AVATAR_EXTENSIONS
+        ):
+            raise HTTPException(
+                status_code=404, detail="Custom avatar asset not found."
+            )
+        return FileResponse(path)
+
+    @app.get("/assets/custom-icon")
+    def custom_icon() -> FileResponse:
+        try:
+            store = state.settings_store()
+            path = resolve_icon_file(store.window_icon_path())
+        except Exception:
+            path = None
+        if (
+            path is None
+            or not path.is_file()
+            or path.suffix.lower() not in ICON_EXTENSIONS
+        ):
+            raise HTTPException(
+                status_code=404, detail="Custom icon not found."
+            )
+        return FileResponse(path)
 
     @app.post("/api/browse-file")
     def browse_file(payload: BrowseFileRequest) -> dict[str, Any]:
@@ -1410,17 +1800,37 @@ def create_app(
                 status_code=500, detail=f"Could not open Jarvis database: {exc}"
             ) from exc
         store = services_obj.reminders
-        items = []
-        for reminder in store.list_pending():
-            items.append(
-                {
-                    "id": reminder.id,
-                    "message": reminder.message,
-                    "due_at": store.format_local(reminder.due_at),
-                    "status": reminder.status,
-                }
-            )
+        now = store.now()
+        store.mark_overdue_missed(now)
+        items = [
+            _reminder_payload(store, reminder, now)
+            for reminder in store.list_all()
+        ]
         return {"reminders": items}
+
+    @app.post("/reminders/{reminder_id}/complete")
+    def complete_reminder(
+        reminder_id: int,
+        payload: ReminderCompleteRequest | None = None,
+    ) -> dict[str, Any]:
+        try:
+            _client, services_obj = state.ensure_ready()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500, detail=f"Could not open Jarvis database: {exc}"
+            ) from exc
+        store = services_obj.reminders
+        requested = None if payload is None else payload.completed
+        reminder = store.set_completed(reminder_id, requested)
+        if reminder is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"No reminder with id {reminder_id}.",
+            )
+        now = store.now()
+        store.mark_overdue_missed(now)
+        refreshed = store.get(reminder_id) or reminder
+        return {"reminder": _reminder_payload(store, refreshed, now)}
 
     if UI_DIR.is_dir():
         app.mount("/", StaticFiles(directory=str(UI_DIR), html=True), name="ui")
@@ -1428,12 +1838,13 @@ def create_app(
     return app
 
 
-app = create_app()
+app = create_app(enable_reminder_poller=True)
 
 
 __all__ = [
     "BrowseFileRequest",
     "ChatRequest",
+    "ReminderCompleteRequest",
     "ServerState",
     "SettingsUpdate",
     "VoiceController",

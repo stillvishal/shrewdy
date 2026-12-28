@@ -118,7 +118,7 @@ def test_set_reminder_tool_reports_parse_and_future_errors(tmp_path):
     services = make_services(tmp_path)
 
     bad_time = registry.execute_tool(
-        "set_reminder", {"message": "Stretch", "when": "tomorrow"}, services=services
+        "set_reminder", {"message": "Stretch", "when": "someday"}, services=services
     )
     past = registry.execute_tool(
         "set_reminder",
@@ -130,7 +130,11 @@ def test_set_reminder_tool_reports_parse_and_future_errors(tmp_path):
     )
 
     assert bad_time.ok is False
-    assert "local ISO" in payload(bad_time)["error"]
+    error = payload(bad_time)["error"]
+    assert "local ISO" in error
+    assert "tomorrow 18:42" in error
+    assert "saturday" in error
+    assert "retry set_reminder" in error
     assert past.ok is False
     assert "future" in payload(past)["error"]
     assert bad_message.ok is False
@@ -159,3 +163,70 @@ def test_reminder_tools_require_services_context():
     assert listed.ok is False
     assert payload(scheduled) == {"error": "Reminder storage is not available."}
     assert payload(listed) == {"error": "Reminder storage is not available."}
+
+
+def test_set_reminder_resolves_weekday_and_returns_structured_ampm_clarification(
+    tmp_path,
+):
+    db = Database(tmp_path / "jarvis.db")
+    db.initialize()
+    monday = datetime(2026, 12, 28, 10, 0, tzinfo=timezone.utc)
+    services = JarvisServices.from_database(db, clock=lambda: monday)
+
+    scheduled = registry.execute_tool(
+        "set_reminder",
+        {"message": "Do the DSA question", "when": "Friday"},
+        services=services,
+    )
+    ambiguous = registry.execute_tool(
+        "set_reminder",
+        {"message": "Stretch", "when": "12 30"},
+        services=services,
+    )
+    ambiguous_two = registry.execute_tool(
+        "set_reminder",
+        {"message": "Stretch", "when": "7 15"},
+        services=services,
+    )
+
+    assert scheduled.ok is True
+    assert payload(scheduled) == {
+        "status": "scheduled",
+        "id": 1,
+        "message": "Do the DSA question",
+        "due_at": "2027-01-01T09:00:00+00:00",
+    }
+    assert ambiguous.ok is True
+    clarification = payload(ambiguous)
+    assert clarification["status"] == "needs_clarification"
+    assert clarification["field"] == "when"
+    assert "AM" in clarification["question"]
+    assert "PM" in clarification["question"]
+    assert clarification["options"] == ["12:30 AM", "12:30 PM"]
+    assert clarification["message"] == "Stretch"
+    assert clarification["when"] == "12 30"
+    assert payload(ambiguous_two)["options"] == ["7:15 AM", "7:15 PM"]
+    assert [item.message for item in services.reminders.list_pending()] == [
+        "Do the DSA question"
+    ]
+
+
+def test_set_reminder_accepts_short_weekday_alias_immediately(tmp_path):
+    db = Database(tmp_path / "jarvis.db")
+    db.initialize()
+    monday = datetime(2026, 12, 28, 18, 42, tzinfo=timezone.utc)
+    services = JarvisServices.from_database(db, clock=lambda: monday)
+
+    outcome = registry.execute_tool(
+        "set_reminder",
+        {"message": "install deadpool", "when": "sat"},
+        services=services,
+    )
+
+    assert outcome.ok is True
+    assert payload(outcome) == {
+        "status": "scheduled",
+        "id": 1,
+        "message": "install deadpool",
+        "due_at": "2027-01-02T09:00:00+00:00",
+    }

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import requests
@@ -9,12 +9,69 @@ import requests
 from .config import DEFAULT_BASE_URL, DEFAULT_MODEL, DEFAULT_TIMEOUT
 
 
+def _read_setting(
+    settings: Any, method_name: str, key: str, default: str = ""
+) -> str:
+    if settings is None:
+        return default
+    getter = getattr(settings, method_name, None)
+    if callable(getter):
+        try:
+            value = getter()
+        except Exception:
+            return default
+    elif isinstance(settings, Mapping):
+        value = settings.get(key, default)
+    else:
+        get_setting = getattr(settings, "get_setting", None)
+        if not callable(get_setting):
+            return default
+        try:
+            value = get_setting(key, default)
+        except Exception:
+            return default
+    if value is None or isinstance(value, bool):
+        return default
+    return str(value)
+
+
+def resolve_backend_config(
+    settings: Any,
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
+    fallback_base_url: str = DEFAULT_BASE_URL,
+    fallback_model: str = DEFAULT_MODEL,
+) -> dict[str, Any]:
+    """Build a client config dict from persisted backend settings."""
+    mode = _read_setting(settings, "backend_mode", "backend_mode", "local")
+    if mode.strip().lower() == "cloud":
+        base_url = (
+            _read_setting(settings, "api_base_url", "api_base_url")
+            .strip()
+            .rstrip("/")
+        )
+        return {
+            "backend_mode": "cloud",
+            "base_url": base_url,
+            "model": _read_setting(settings, "api_model", "api_model").strip(),
+            "timeout": timeout,
+            "api_key": _read_setting(settings, "api_key", "api_key").strip(),
+        }
+    return {
+        "backend_mode": "local",
+        "base_url": str(fallback_base_url).strip().rstrip("/"),
+        "model": str(fallback_model),
+        "timeout": timeout,
+        "api_key": "",
+    }
+
+
 class JarvisError(RuntimeError):
-    """Raised when llama-server cannot be reached or returns an unusable response."""
+    """Raised when the AI backend cannot be reached or returns unusable data."""
 
 
 class JarvisClient:
-    """Thin client for the local llama-server OpenAI-compatible endpoint."""
+    """Client for local llama-server or a cloud OpenAI-compatible endpoint."""
 
     def __init__(
         self,
@@ -22,10 +79,16 @@ class JarvisClient:
         model: str = DEFAULT_MODEL,
         timeout: float = DEFAULT_TIMEOUT,
         session: requests.Session | None = None,
+        *,
+        backend_mode: str = "local",
+        api_key: str = "",
     ) -> None:
+        normalized_mode = str(backend_mode or "local").strip().lower()
+        self.backend_mode = "cloud" if normalized_mode == "cloud" else "local"
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
+        self.api_key = api_key
         self._session = session if session is not None else requests.Session()
         # Populated from llama-server's final response/chunk when available so
         # callers can display generation speed without re-parsing the stream.
@@ -33,8 +96,33 @@ class JarvisClient:
         self.last_usage: dict[str, Any] | None = None
 
     @property
+    def is_cloud(self) -> bool:
+        return self.backend_mode == "cloud"
+
+    @property
+    def provider_label(self) -> str:
+        return "Cloud API" if self.is_cloud else "llama-server"
+
+    @property
     def chat_url(self) -> str:
+        if self.is_cloud:
+            return f"{self.base_url}/chat/completions"
         return f"{self.base_url}/v1/chat/completions"
+
+    def _headers(self) -> dict[str, str]:
+        if self.is_cloud and self.api_key:
+            return {"Authorization": f"Bearer {self.api_key}"}
+        return {}
+
+    def _validate_cloud_config(self) -> None:
+        if not self.is_cloud:
+            return
+        if not self.base_url:
+            raise JarvisError("Cloud API base URL is not configured.")
+        if not self.api_key:
+            raise JarvisError("Cloud API key is not configured.")
+        if not self.model:
+            raise JarvisError("Cloud API model is not configured.")
 
     def complete(
         self,
@@ -52,15 +140,18 @@ class JarvisClient:
             "model": self.model,
             "messages": messages,
             "temperature": temperature,
-            "chat_template_kwargs": {"enable_thinking": enable_thinking},
         }
+        if not self.is_cloud:
+            payload["chat_template_kwargs"] = {"enable_thinking": enable_thinking}
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
-            payload["parallel_tool_calls"] = False
+            if not self.is_cloud:
+                payload["parallel_tool_calls"] = False
         if stream or on_token is not None:
             payload["stream"] = True
-            payload["stream_options"] = {"include_usage": True}
+            if not self.is_cloud:
+                payload["stream_options"] = {"include_usage": True}
             return self._complete_streaming(payload, on_token)
 
         response = self._post(payload)
@@ -68,7 +159,7 @@ class JarvisClient:
             data = response.json()
         except ValueError as exc:
             raise JarvisError(
-                "llama-server returned a response that was not valid JSON."
+                f"{self.provider_label} returned a response that was not valid JSON."
             ) from exc
         self._record_metrics(data)
         return self._extract_message(data)
@@ -119,54 +210,65 @@ class JarvisClient:
         )
         content = message.get("content")
         if not isinstance(content, str):
-            raise JarvisError("llama-server returned non-text message content.")
+            raise JarvisError(
+                f"{self.provider_label} returned non-text message content."
+            )
         return content
+
+    def _connection_error(self, exc: Exception) -> JarvisError:
+        if self.is_cloud:
+            return JarvisError(
+                f"Could not talk to Cloud API at {self.chat_url}: {exc}."
+            )
+        return JarvisError(
+            f"Could not talk to llama-server at {self.chat_url}: {exc}. "
+            "Is llama-server running on that port?"
+        )
 
     def _post(
         self, payload: dict[str, Any], *, stream: bool = False
     ) -> requests.Response:
+        self._validate_cloud_config()
         try:
+            post_kwargs: dict[str, Any] = {
+                "json": payload,
+                "timeout": self.timeout,
+            }
             if stream:
-                response = self._session.post(
-                    self.chat_url,
-                    json=payload,
-                    timeout=self.timeout,
-                    stream=True,
-                )
-            else:
-                response = self._session.post(
-                    self.chat_url, json=payload, timeout=self.timeout
-                )
+                post_kwargs["stream"] = True
+            headers = self._headers()
+            if headers:
+                post_kwargs["headers"] = headers
+            response = self._session.post(self.chat_url, **post_kwargs)
             response.raise_for_status()
         except requests.RequestException as exc:
-            raise JarvisError(
-                f"Could not talk to llama-server at {self.chat_url}: {exc}. "
-                "Is llama-server running on that port?"
-            ) from exc
+            raise self._connection_error(exc) from exc
         return response
 
-    @staticmethod
-    def _extract_message(data: Any) -> dict[str, Any]:
+    def _extract_message(self, data: Any) -> dict[str, Any]:
+        provider = self.provider_label
         try:
             message = data["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as exc:
-            raise JarvisError("llama-server returned an unexpected response shape.") from exc
+            raise JarvisError(
+                f"{provider} returned an unexpected response shape."
+            ) from exc
         if not isinstance(message, dict):
-            raise JarvisError("llama-server returned an unexpected response shape.")
+            raise JarvisError(f"{provider} returned an unexpected response shape.")
 
         content = message.get("content")
         if content is not None and not isinstance(content, str):
-            raise JarvisError("llama-server returned non-text message content.")
+            raise JarvisError(f"{provider} returned non-text message content.")
 
         tool_calls = message.get("tool_calls")
         if tool_calls is not None:
             if not isinstance(tool_calls, list):
-                raise JarvisError("llama-server returned malformed tool_calls.")
+                raise JarvisError(f"{provider} returned malformed tool_calls.")
             if not tool_calls:
                 tool_calls = None
 
         if not tool_calls and not isinstance(content, str):
-            raise JarvisError("llama-server returned an unexpected response shape.")
+            raise JarvisError(f"{provider} returned an unexpected response shape.")
 
         result: dict[str, Any] = {"role": "assistant", "content": content}
         if tool_calls:
@@ -182,26 +284,24 @@ class JarvisClient:
         try:
             return self._consume_stream(response, on_token)
         except requests.RequestException as exc:
-            raise JarvisError(
-                f"Could not talk to llama-server at {self.chat_url}: {exc}. "
-                "Is llama-server running on that port?"
-            ) from exc
+            raise self._connection_error(exc) from exc
         finally:
             close = getattr(response, "close", None)
             if callable(close):
                 close()
 
-    @staticmethod
     def _accumulate_tool_call(
+        self,
         accumulator: dict[int, dict[str, Any]],
         raw_call: Any,
         fallback_index: int,
     ) -> None:
+        provider = self.provider_label
         if not isinstance(raw_call, dict):
-            raise JarvisError("llama-server returned malformed tool_calls.")
+            raise JarvisError(f"{provider} returned malformed tool_calls.")
         index = raw_call.get("index", fallback_index)
         if not isinstance(index, int) or index < 0:
-            raise JarvisError("llama-server returned malformed tool_calls.")
+            raise JarvisError(f"{provider} returned malformed tool_calls.")
 
         current = accumulator.get(index)
         if current is None:
@@ -223,12 +323,12 @@ class JarvisClient:
         if function is None:
             return
         if not isinstance(function, dict):
-            raise JarvisError("llama-server returned malformed tool_calls.")
+            raise JarvisError(f"{provider} returned malformed tool_calls.")
 
         name = function.get("name")
         if name is not None:
             if not isinstance(name, str):
-                raise JarvisError("llama-server returned malformed tool_calls.")
+                raise JarvisError(f"{provider} returned malformed tool_calls.")
             if name:
                 existing_name = current["function"]["name"]
                 if not existing_name:
@@ -243,13 +343,14 @@ class JarvisClient:
             elif isinstance(arguments, dict):
                 current["function"]["arguments"] = json.dumps(arguments)
             else:
-                raise JarvisError("llama-server returned malformed tool_calls.")
+                raise JarvisError(f"{provider} returned malformed tool_calls.")
 
     def _consume_stream(
         self,
         response: Any,
         on_token: Callable[[str], None] | None,
     ) -> dict[str, Any]:
+        provider = self.provider_label
         content_parts: list[str] = []
         tool_call_parts: dict[int, dict[str, Any]] = {}
 
@@ -259,13 +360,13 @@ class JarvisClient:
                     line = raw_line.decode("utf-8")
                 except UnicodeDecodeError as exc:
                     raise JarvisError(
-                        "llama-server returned a malformed streaming response."
+                        f"{provider} returned a malformed streaming response."
                     ) from exc
             elif isinstance(raw_line, str):
                 line = raw_line
             else:
                 raise JarvisError(
-                    "llama-server returned a malformed streaming response."
+                    f"{provider} returned a malformed streaming response."
                 )
             line = line.strip()
             if not line or not line.startswith("data:"):
@@ -280,11 +381,11 @@ class JarvisClient:
                 data = json.loads(data_text)
             except ValueError as exc:
                 raise JarvisError(
-                    "llama-server returned a malformed streaming response."
+                    f"{provider} returned a malformed streaming response."
                 ) from exc
             if not isinstance(data, dict):
                 raise JarvisError(
-                    "llama-server returned an unexpected response shape."
+                    f"{provider} returned an unexpected response shape."
                 )
 
             self._record_metrics(data)
@@ -292,19 +393,19 @@ class JarvisClient:
             if choices is None:
                 if "error" in data:
                     raise JarvisError(
-                        f"llama-server streaming error: {data['error']}"
+                        f"{provider} streaming error: {data['error']}"
                     )
                 continue
             if not isinstance(choices, list):
                 raise JarvisError(
-                    "llama-server returned an unexpected response shape."
+                    f"{provider} returned an unexpected response shape."
                 )
             if not choices:
                 continue
             choice = choices[0]
             if not isinstance(choice, dict):
                 raise JarvisError(
-                    "llama-server returned an unexpected response shape."
+                    f"{provider} returned an unexpected response shape."
                 )
             delta = choice.get("delta")
             if delta is None:
@@ -313,14 +414,14 @@ class JarvisClient:
                 continue
             if not isinstance(delta, dict):
                 raise JarvisError(
-                    "llama-server returned an unexpected response shape."
+                    f"{provider} returned an unexpected response shape."
                 )
 
             content = delta.get("content")
             if content is not None:
                 if not isinstance(content, str):
                     raise JarvisError(
-                        "llama-server returned non-text message content."
+                        f"{provider} returned non-text message content."
                     )
                 if content:
                     content_parts.append(content)
@@ -330,7 +431,7 @@ class JarvisClient:
             raw_tool_calls = delta.get("tool_calls")
             if raw_tool_calls is not None:
                 if not isinstance(raw_tool_calls, list):
-                    raise JarvisError("llama-server returned malformed tool_calls.")
+                    raise JarvisError(f"{provider} returned malformed tool_calls.")
                 for fallback_index, raw_call in enumerate(raw_tool_calls):
                     self._accumulate_tool_call(
                         tool_call_parts, raw_call, fallback_index
@@ -360,5 +461,7 @@ class JarvisClient:
             }
             return result
         if not content_parts:
-            raise JarvisError("llama-server returned an empty streaming response.")
+            raise JarvisError(
+                f"{provider} returned an empty streaming response."
+            )
         return {"role": "assistant", "content": content}

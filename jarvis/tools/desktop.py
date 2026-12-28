@@ -448,15 +448,29 @@ def stop_llama_server(process_name: str | None = None) -> dict[str, Any]:
     }
 
 
-def launch_game(game: str) -> dict[str, Any]:
+def launch_game(game: str, *, stop_server: bool = True) -> dict[str, Any]:
     key = _normalize_alias(game, "game", GAME_URIS)
-    stop_info = stop_llama_server()
+    if stop_server:
+        stop_info = stop_llama_server()
+    else:
+        stop_info = {
+            "process": get_llama_process(),
+            "stopped": False,
+            "skipped": True,
+            "detail": "Cloud API mode: llama-server stop skipped.",
+        }
     uri = GAME_URIS[key]
     try:
         _open_target(uri)
     except OSError as exc:
+        if stop_server:
+            message = (
+                f"Stopped {stop_info['process']} but could not launch {key}: {exc}"
+            )
+        else:
+            message = f"Could not launch {key}: {exc}"
         raise ToolError(
-            f"Stopped {stop_info['process']} but could not launch {key}: {exc}",
-            stops_server=True,
+            message,
+            stops_server=stop_server,
         ) from exc
     return {"status": "launched", "game": key, "uri": uri, "llama_server": stop_info}

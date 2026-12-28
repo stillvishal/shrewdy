@@ -605,3 +605,339 @@ def test_browse_file_endpoint_returns_selected_path(tmp_path, monkeypatch):
 
     assert response.status_code == 200
     assert response.json()["path"] == str(selected)
+
+
+def test_settings_avatar_and_icon_fields_persist_via_api(tmp_path):
+    _db, services = make_services(tmp_path)
+    icon = tmp_path / "custom.ico"
+    icon.write_bytes(b"ico")
+    avatar_dir = tmp_path / "avatars"
+    avatar_dir.mkdir()
+    idle = avatar_dir / "idle.png"
+    idle.write_bytes(b"idle")
+    typing = avatar_dir / "typing.webp"
+    typing.write_bytes(b"typing")
+    app = server.create_app(client=object(), services=services, voice=None)
+
+    payload = {
+        "window_icon_path": str(icon),
+        "avatar_mode": "photo",
+        "avatar_dir": str(avatar_dir),
+        "avatar_idle_path": str(idle),
+        "avatar_typing_path": str(typing),
+    }
+    with TestClient(app) as client:
+        saved = client.post("/api/settings", json=payload)
+        loaded = client.get("/api/settings")
+
+    assert saved.status_code == 200
+    saved_json = saved.json()
+    assert saved_json["window_icon_path"] == str(icon)
+    assert saved_json["avatar_mode"] == "photo"
+    assert saved_json["avatar_dir"] == str(avatar_dir)
+    assert saved_json["avatar_idle_path"] == str(idle)
+    assert saved_json["avatar_typing_path"] == str(typing)
+    assert loaded.status_code == 200
+    loaded_json = loaded.json()
+    for key, value in payload.items():
+        assert loaded_json[key] == value
+
+    store = services.settings
+    assert store.window_icon_path() == str(icon)
+    assert store.avatar_mode() == "photo"
+    assert store.avatar_dir() == str(avatar_dir)
+    assert store.avatar_idle_path() == str(idle)
+    assert store.avatar_typing_path() == str(typing)
+    assert store.resolve_icon_file() == icon
+    assert store.resolve_avatar_asset("idle") == idle
+    assert store.resolve_avatar_asset("typing") == typing
+
+
+def test_avatar_auto_detection_and_photo_single_fallback(tmp_path):
+    from jarvis.settings import resolve_avatar_asset
+
+    avatar_dir = tmp_path / "avatars"
+    avatar_dir.mkdir()
+    idle = avatar_dir / "idle.gif"
+    idle.write_bytes(b"gif")
+    typing = avatar_dir / "typing.png"
+    typing.write_bytes(b"png")
+
+    assert resolve_avatar_asset("idle", avatar_dir=avatar_dir) == idle
+    assert resolve_avatar_asset("typing", avatar_dir=avatar_dir) == typing
+
+    custom_idle = tmp_path / "custom_idle.svg"
+    custom_idle.write_text("<svg></svg>", encoding="utf-8")
+    assert (
+        resolve_avatar_asset("idle", idle_path=custom_idle, avatar_dir=avatar_dir)
+        == custom_idle
+    )
+
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    portrait = photos / "portrait.jpg"
+    portrait.write_bytes(b"jpg")
+    assert resolve_avatar_asset("idle", mode="photo", avatar_dir=photos) == portrait
+    assert resolve_avatar_asset("typing", mode="photo", avatar_dir=photos) == portrait
+
+    invalid = tmp_path / "invalid"
+    invalid.mkdir()
+    (invalid / "idle.txt").write_text("nope", encoding="utf-8")
+    assert resolve_avatar_asset("idle", avatar_dir=invalid) is None
+
+
+def test_settings_api_rejects_invalid_icon_and_avatar_settings(tmp_path):
+    _db, services = make_services(tmp_path)
+    app = server.create_app(client=object(), services=services, voice=None)
+    bad_icon = tmp_path / "icon.bmp"
+    bad_icon.write_bytes(b"bmp")
+    bad_avatar = tmp_path / "avatar.txt"
+    bad_avatar.write_text("nope", encoding="utf-8")
+
+    with TestClient(app) as client:
+        wrong_icon_ext = client.post(
+            "/api/settings", json={"window_icon_path": str(bad_icon)}
+        )
+        missing_icon = client.post(
+            "/api/settings",
+            json={"window_icon_path": str(tmp_path / "missing.ico")},
+        )
+        bad_mode = client.post(
+            "/api/settings", json={"avatar_mode": "video"}
+        )
+        missing_dir = client.post(
+            "/api/settings",
+            json={"avatar_dir": str(tmp_path / "missing-dir")},
+        )
+        wrong_avatar_ext = client.post(
+            "/api/settings", json={"avatar_idle_path": str(bad_avatar)}
+        )
+        missing_avatar = client.post(
+            "/api/settings",
+            json={"avatar_typing_path": str(tmp_path / "missing.png")},
+        )
+
+    assert wrong_icon_ext.status_code == 422
+    assert missing_icon.status_code == 422
+    assert bad_mode.status_code == 422
+    assert missing_dir.status_code == 422
+    assert wrong_avatar_ext.status_code == 422
+    assert missing_avatar.status_code == 422
+
+
+def test_custom_asset_endpoints_serve_valid_files_and_reject_unsafe_ones(
+    tmp_path,
+):
+    _db, services = make_services(tmp_path)
+    icon = tmp_path / "icon.png"
+    icon.write_bytes(b"PNGDATA")
+    idle = tmp_path / "idle.gif"
+    idle.write_bytes(b"GIFDATA")
+    typing = tmp_path / "typing.svg"
+    typing.write_text("<svg></svg>", encoding="utf-8")
+    services.settings.set_setting("window_icon_path", str(icon))
+    services.settings.set_setting("avatar_idle_path", str(idle))
+    services.settings.set_setting("avatar_typing_path", str(typing))
+    app = server.create_app(client=object(), services=services, voice=None)
+
+    with TestClient(app) as client:
+        idle_response = client.get("/assets/custom-avatar?kind=idle")
+        typing_response = client.get("/assets/custom-avatar?kind=typing")
+        icon_response = client.get("/assets/custom-icon")
+        bad_kind = client.get("/assets/custom-avatar?kind=other")
+
+        services.settings.set_setting(
+            "avatar_typing_path", str(tmp_path / "bad.txt")
+        )
+        (tmp_path / "bad.txt").write_text("nope", encoding="utf-8")
+        invalid_ext = client.get("/assets/custom-avatar?kind=typing")
+
+        services.settings.set_setting(
+            "avatar_typing_path", str(tmp_path / "missing.png")
+        )
+        missing_avatar = client.get("/assets/custom-avatar?kind=typing")
+
+        services.settings.set_setting(
+            "window_icon_path", str(tmp_path / "icon.txt")
+        )
+        (tmp_path / "icon.txt").write_text("nope", encoding="utf-8")
+        invalid_icon = client.get("/assets/custom-icon")
+
+        services.settings.set_setting("window_icon_path", "")
+        missing_icon = client.get("/assets/custom-icon")
+
+    assert idle_response.status_code == 200
+    assert idle_response.content == b"GIFDATA"
+    assert typing_response.status_code == 200
+    assert typing_response.text == "<svg></svg>"
+    assert icon_response.status_code == 200
+    assert icon_response.content == b"PNGDATA"
+    assert bad_kind.status_code == 400
+    assert invalid_ext.status_code == 404
+    assert missing_avatar.status_code == 404
+    assert invalid_icon.status_code == 404
+    assert missing_icon.status_code == 404
+
+
+def test_backend_settings_default_to_local_and_persist_masked_key(tmp_path):
+    from jarvis.settings import API_KEY_MASK, is_masked_api_key
+
+
+    db, services = make_services(tmp_path)
+    store = services.settings
+    assert db.get_setting("backend_mode") == "local"
+    assert db.get_setting("api_base_url") == ""
+    assert db.get_setting("api_key") == ""
+    assert db.get_setting("api_model") == ""
+    assert store.backend_mode() == "local"
+    assert store.api_base_url() == ""
+    assert store.api_key() == ""
+    assert store.api_model() == ""
+    assert store.as_dict()["api_key"] == ""
+
+    store.set_setting("backend_mode", "cloud")
+    store.set_setting("api_base_url", " https://api.openai.com/v1/ ")
+    store.set_setting("api_key", " sk-secret-123 ")
+    store.set_setting("api_model", " gpt-4o-mini ")
+
+    assert store.backend_mode() == "cloud"
+    assert store.api_base_url() == "https://api.openai.com/v1"
+    assert store.api_key() == "sk-secret-123"
+    assert store.api_model() == "gpt-4o-mini"
+    payload = store.as_dict()
+    assert payload["backend_mode"] == "cloud"
+    assert payload["api_base_url"] == "https://api.openai.com/v1"
+    assert payload["api_key"] == API_KEY_MASK
+    assert "sk-secret-123" not in str(payload)
+    assert payload["api_model"] == "gpt-4o-mini"
+
+    reopened = Database(tmp_path / "jarvis.db")
+    reopened.initialize()
+    reloaded = SettingsStore(reopened)
+    assert reloaded.backend_mode() == "cloud"
+    assert reloaded.api_key() == "sk-secret-123"
+    assert is_masked_api_key(API_KEY_MASK) is True
+    assert is_masked_api_key("") is True
+    assert is_masked_api_key("•" * 8) is True
+    assert is_masked_api_key("sk-new") is False
+
+
+def test_settings_api_masks_api_key_and_preserves_it_on_blank_update(tmp_path):
+    db, services = make_services(tmp_path)
+    app = server.create_app(client=object(), services=services, voice=None)
+
+    with TestClient(app) as client:
+        initial = client.get("/api/settings")
+        saved = client.post(
+            "/api/settings",
+            json={
+                "backend_mode": "cloud",
+                "api_base_url": " https://openrouter.ai/api/v1/ ",
+                "api_key": " sk-or-secret ",
+                "api_model": " openai/gpt-4o-mini ",
+            },
+        )
+        assert db.get_setting("api_key") == "sk-or-secret"
+        masked = client.get("/api/settings")
+        blank_key = client.post(
+            "/api/settings",
+            json={
+                "backend_mode": "cloud",
+                "api_key": "",
+                "api_model": "openai/gpt-4.1-mini",
+            },
+        )
+        assert db.get_setting("api_key") == "sk-or-secret"
+        masked_key = client.post(
+            "/api/settings",
+            json={"api_key": "********"},
+        )
+        assert db.get_setting("api_key") == "sk-or-secret"
+        replaced_key = client.post(
+            "/api/settings",
+            json={"api_key": "sk-or-new-key"},
+        )
+        assert db.get_setting("api_key") == "sk-or-new-key"
+        local = client.post(
+            "/api/settings",
+            json={"backend_mode": "local"},
+        )
+
+    assert initial.status_code == 200
+    initial_json = initial.json()
+    assert initial_json["backend_mode"] == "local"
+    assert initial_json["api_base_url"] == ""
+    assert initial_json["api_key"] == ""
+    assert initial_json["api_model"] == ""
+
+    assert saved.status_code == 200
+    saved_json = saved.json()
+    assert saved_json["backend_mode"] == "cloud"
+    assert saved_json["api_base_url"] == "https://openrouter.ai/api/v1"
+    assert saved_json["api_key"] == "********"
+    assert saved_json["api_model"] == "openai/gpt-4o-mini"
+    assert masked.json()["api_key"] == "********"
+
+    assert blank_key.status_code == 200
+    assert blank_key.json()["api_key"] == "********"
+    assert db.get_setting("api_model") == "openai/gpt-4.1-mini"
+
+    assert masked_key.status_code == 200
+
+    assert replaced_key.status_code == 200
+    assert replaced_key.json()["api_key"] == "********"
+
+    assert local.status_code == 200
+    assert local.json()["backend_mode"] == "local"
+    assert db.get_setting("api_key") == "sk-or-new-key"
+
+
+def test_settings_api_rejects_invalid_backend_mode_and_base_url(tmp_path):
+    db, services = make_services(tmp_path)
+    app = server.create_app(client=object(), services=services, voice=None)
+
+    with TestClient(app) as client:
+        invalid_mode = client.post(
+            "/api/settings", json={"backend_mode": "quantum"}
+        )
+        missing_scheme = client.post(
+            "/api/settings", json={"api_base_url": "api.openai.com/v1"}
+        )
+        bad_scheme = client.post(
+            "/api/settings", json={"api_base_url": "ftp://example.com/v1"}
+        )
+        still_local = client.get("/api/settings")
+
+    assert invalid_mode.status_code == 422
+    assert missing_scheme.status_code == 422
+    assert bad_scheme.status_code == 422
+    assert db.get_setting("backend_mode") == "local"
+    assert db.get_setting("api_base_url") == ""
+    assert still_local.json()["backend_mode"] == "local"
+
+
+def test_maybe_start_llama_server_skips_cloud_mode(tmp_path, monkeypatch):
+    import jarvis.desktop as desktop
+
+    log_file = tmp_path / "gui.log"
+    calls = []
+    monkeypatch.setattr(
+        desktop, "is_port_listening", lambda: calls.append("probe") or False
+    )
+    monkeypatch.setattr(
+        desktop.subprocess,
+        "Popen",
+        lambda *args, **kwargs: calls.append("spawn"),
+    )
+
+    process = desktop.maybe_start_llama_server(
+        log_path=log_file,
+        settings={"backend_mode": "cloud", "model_path": str(tmp_path / "m.gguf")},
+    )
+
+    assert process is None
+    assert calls == []
+    assert "Cloud API mode enabled" in log_file.read_text(encoding="utf-8")
+    assert "skipped llama-server auto-start" in log_file.read_text(
+        encoding="utf-8"
+    )

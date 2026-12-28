@@ -2,7 +2,11 @@ from datetime import datetime
 
 from jarvis.prompt import (
     CONCEPT_QUERY_RULE,
+    MULTI_STEP_TOOL_RULE,
     PERSONA,
+    REMEMBER_FACT_RULE,
+    REMINDER_CLARIFICATION_RULE,
+    REMINDER_DIRECT_SCHEDULE_RULE,
     build_messages,
     build_system_prompt,
 )
@@ -130,6 +134,41 @@ def test_build_system_prompt_handles_bare_concept_queries_and_keeps_tools():
         assert token in prompt
 
 
+def test_build_system_prompt_requires_remember_fact_and_multi_step_chaining():
+    prompt = build_system_prompt(datetime(2026, 12, 25, 12, 0))
+
+    assert REMEMBER_FACT_RULE in prompt
+    assert MULTI_STEP_TOOL_RULE in prompt
+    assert (
+        "You have NO persistent memory across restarts unless you call "
+        "`remember_fact`."
+    ) in prompt
+    assert (
+        "Whenever the user asks you to remember, save, or note a personal "
+        "fact/preference (even alongside another action like `set_reminder`), "
+        "you MUST call `remember_fact`—never claim you remembered something "
+        "without calling the tool first."
+    ) in prompt
+    assert (
+        "call `remember_fact` first, then `set_reminder`" in prompt
+    )
+
+
+def test_build_system_prompt_requires_reminder_clarification_followup_call():
+    prompt = build_system_prompt(datetime(2026, 12, 25, 12, 0))
+
+    assert REMINDER_CLARIFICATION_RULE in prompt
+    assert (
+        'Never claim a reminder was set unless `set_reminder` returned status '
+        '"scheduled".'
+    ) in prompt
+    assert (
+        'When the user replies with a bare AM or PM choice (for example "AM" '
+        'or "PM"), call `set_reminder` again with the same reminder message '
+        "and the original when plus the chosen AM/PM"
+    ) in prompt
+
+
 def test_build_messages_passes_facts_into_system_prompt():
     now = datetime(2026, 12, 25, 8, 0)
 
@@ -139,3 +178,15 @@ def test_build_messages_passes_facts_into_system_prompt():
 
     assert messages[0]["content"] == build_system_prompt(now, ["timezone: IST"])
     assert "- timezone: IST" in messages[0]["content"]
+
+
+def test_build_system_prompt_requires_immediate_bare_day_reminder_call():
+    prompt = build_system_prompt(datetime(2026, 12, 28, 18, 42))
+
+    assert REMINDER_DIRECT_SCHEDULE_RULE in prompt
+    assert "do NOT calculate the date yourself" in prompt
+    assert "do NOT ask for confirmation" in prompt
+    assert 'Call `set_reminder` immediately with when set to the bare' in prompt
+    assert '"saturday" or "sat"' in prompt
+    assert "09:00 AM" in prompt
+    assert "tomorrow 18:42" in prompt

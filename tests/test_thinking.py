@@ -1,6 +1,10 @@
 import pytest
 
-from jarvis.thinking import should_enable_thinking
+from jarvis.thinking import (
+    normalize_think_mode,
+    resolve_enable_thinking,
+    should_enable_thinking,
+)
 
 
 @pytest.mark.parametrize(
@@ -29,7 +33,6 @@ def test_simple_greetings_and_direct_commands_skip_thinking(text):
         "open chrome",
         "open python",
         "launch spotify",
-        "remind me to stretch at 4pm",
         "create a pdf titled Weekly Notes",
         "make pdf of my notes",
         "read pdf notes.pdf",
@@ -42,6 +45,34 @@ def test_simple_greetings_and_direct_commands_skip_thinking(text):
     ],
 )
 def test_tool_and_action_requests_enable_thinking(text):
+    assert should_enable_thinking(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "remind me on Friday at 5pm to push code",
+        "remind me on sat to install just cause",
+        "remind me to stretch at 4pm",
+        "remind me to call mom at 5pm",
+        "set a reminder for 12 30",
+        "set a reminder tomorrow 7:15 to review notes",
+    ],
+)
+def test_simple_single_tool_reminder_commands_skip_thinking(text):
+    assert should_enable_thinking(text) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "remember that my favorite color is blue and remind me to stretch in an hour",
+        "remind me to stretch in an hour and remember that my favorite color is blue",
+        "remind me at 5pm and open chrome",
+        "remind me to call mom and explain why the sky is blue",
+    ],
+)
+def test_chained_reminder_commands_enable_thinking(text):
     assert should_enable_thinking(text) is True
 
 
@@ -104,7 +135,7 @@ def test_short_bare_technical_and_concept_queries_enable_thinking(text):
     ],
 )
 def test_technical_query_rule_does_not_break_simple_or_action_routing(text):
-    if text.startswith(("open", "create", "remind")):
+    if text.startswith(("open", "create")):
         assert should_enable_thinking(text) is True
     else:
         assert should_enable_thinking(text) is False
@@ -121,3 +152,51 @@ def test_long_prompts_enable_thinking_at_word_threshold():
 def test_empty_text_does_not_enable_thinking():
     assert should_enable_thinking("") is False
     assert should_enable_thinking("   ") is False
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, None),
+        ("", None),
+        ("auto", None),
+        ("NULL", None),
+        (True, True),
+        ("on", True),
+        ("true", True),
+        ("1", True),
+        (False, False),
+        ("off", False),
+        ("FALSE", False),
+        ("0", False),
+    ],
+)
+def test_normalize_think_mode_maps_three_states(raw, expected):
+    assert normalize_think_mode(raw) is expected
+
+
+def test_normalize_think_mode_rejects_unknown_values():
+    with pytest.raises(ValueError, match="auto.*on.*off"):
+        normalize_think_mode("sometimes")
+
+
+@pytest.mark.parametrize(
+    ("message", "think", "expected"),
+    [
+        ("hello", None, False),
+        ("explain how attention works", None, True),
+        ("hello", True, True),
+        ("explain how attention works", False, False),
+    ],
+)
+def test_resolve_enable_thinking_applies_auto_on_off(message, think, expected):
+    assert resolve_enable_thinking(message, think) is expected
+
+
+def test_multi_step_tool_prompt_auto_enables_thinking():
+    assert (
+        should_enable_thinking(
+            "Remember that my favorite color is blue and remind me to stretch in an hour"
+        )
+        is True
+    )

@@ -2,10 +2,14 @@
 ; Build the PyInstaller bundle first (scripts\build-windows.bat), then run:
 ;     iscc packaging\installer.iss
 ; to produce dist\JarvisSetup.exe.
-
+;
+; --- Branding knobs: rename the app/installer by editing these lines ---
+; Keep MyAppName/MyAppExeName in sync with APP_NAME in Jarvis.spec and
+; scripts\build-windows.bat.
 #define MyAppName "Jarvis"
 #define MyAppVersion "0.1.0"
 #define MyAppPublisher "Jarvis"
+#define OutputBaseFilename "JarvisSetup"
 #define MyAppExeName "Jarvis.exe"
 
 [Setup]
@@ -18,7 +22,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename=JarvisSetup
+OutputBaseFilename={#OutputBaseFilename}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -35,7 +39,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "..\dist\Jarvis\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\{#MyAppName}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{userprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"

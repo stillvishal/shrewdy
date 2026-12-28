@@ -11,7 +11,7 @@ The implementation covers all planned phases through Windows packaging (Phases 1
 | `jarvis/client.py` | `JarvisClient` talks to `/v1/chat/completions` (IPv4 loopback `http://127.0.0.1:9931`), controls Qwen3 thinking per request, sends OpenAI-style `tools` plus `tool_choice: "auto"` and `parallel_tool_calls: false`, and reassembles streamed SSE content and tool-call deltas. |
 | `jarvis/cli.py` | `run_turn()` is the bounded autonomous tool loop (default 5 steps, tool-selection temperature `0.15`, safe error tool messages, `[tool: name]` logs). `run_cli()` is the interactive text CLI with `/clear`, `/think`, streaming, and a background reminder poller. |
 | `jarvis/prompt.py` | Builds the Jarvis persona, current date/time, saved-facts reference section, concise tool instructions, and the bare-concept-query rule. |
-| `jarvis/thinking.py` | Local zero-LLM heuristic deciding when to enable Qwen3 thinking automatically. |
+| `jarvis/thinking.py` | Local zero-LLM heuristic deciding when to enable Qwen3 thinking automatically, plus `auto`/`on`/`off` mode normalization/resolution. |
 | `jarvis/tools/` | Tool implementations plus `registry.py`: OpenAI JSON schemas, tight descriptions, strict Pydantic argument models, validation, dispatch, and structured error outcomes. |
 | `jarvis/settings.py`, `jarvis/storage.py` | SQLite schema/migrations (`facts`, `reminders`, `settings`) and typed `SettingsStore` for persona and runtime configuration. |
 | `jarvis/facts.py`, `jarvis/reminders.py` | Long-term fact storage and one-off reminder lifecycle (claiming, retries, missed reminders, stale claim recovery). |
@@ -33,7 +33,7 @@ The phases below follow `plan.md`. Phases 1–5, 7, 8, and 9 are implemented; Ph
 
 - **What it does:** Chat with a concise, witty local Jarvis persona; the current date/time is injected into every turn; replies stream to the terminal.
 - **How it works:** `jarvis/prompt.py` builds a fresh system prompt per turn. `JarvisClient.complete()` posts OpenAI-compatible messages to `llama-server` and supports SSE streaming (`stream_complete()`). `run_cli()` owns history, `/clear`, `/think`/`/think <question>`, and Markdown stripping.
-- **Thinking control:** Requests send `chat_template_kwargs.enable_thinking` (`false` by default). `/think <question>` forces one reasoning turn, bare `/think` toggles sticky mode, and `jarvis/thinking.py` auto-enables reasoning for long prompts, coding/reasoning questions, and bare technical concept queries.
+- **Thinking control:** Requests send `chat_template_kwargs.enable_thinking` (`false` by default). The GUI `/think` button cycles `Auto` → `Think: ON` → `Think: OFF`; Auto uses `jarvis/thinking.py` to reason on complex, multi-step, tool-heavy, or technical prompts and stay fast on simple chat, while ON/OFF force the setting for the next message and then reset to Auto. Both `/chat/stream` and `/chat/upload` carry the mode through to every model call. `/think <question>` in the CLI forces one reasoning turn, and bare `/think` toggles sticky mode.
 
 ### Phase 2 — Autonomous Tool Calling & Desktop Control
 
@@ -51,7 +51,7 @@ The phases below follow `plan.md`. Phases 1–5, 7, 8, and 9 are implemented; Ph
 - **How it works:**
   - SQLite (`jarvis.db`) holds `facts`, `reminders`, and `settings`; short-lived connections with WAL mode let CLI, GUI, daemon, and tests share it safely. Locations default to `%LOCALAPPDATA%\Jarvis\jarvis.db` on Windows or `$XDG_DATA_HOME/Jarvis/jarvis.db` / `~/.local/share/Jarvis/jarvis.db` elsewhere; `JARVIS_DB_PATH` overrides.
   - Saved facts are injected into every system prompt as reference data. Writes happen only through explicit `remember_fact` / `forget_fact` tool calls.
-  - Reminders store UTC timestamps (`id`, `message`, `due_at`, `status`, attempts/error fields). The CLI runs a background thread polling every second with a terminal bell. The standalone APScheduler daemon (`python -m jarvis.daemon`, default 15 s) fires Windows toasts via `win11toast`, can install/remove a Windows Startup launcher (`--install-startup` / `--uninstall-startup`), and marks reminders more than 24 hours overdue as missed.
+  - Reminders store UTC timestamps (`id`, `message`, `due_at`, `status`, attempts/error fields, and `completed_at`). Due reminders are claimed atomically, fired reminders persist `status="fired"`, and pending reminders older than 24 hours are marked `missed`; the API surfaces both fired and missed due items as overdue until checked off. The CLI runs a background poller, and the GUI FastAPI lifespan also starts a background reminder poller. The standalone APScheduler daemon (`python -m jarvis.daemon`, default 15 s) fires Windows toasts via `win11toast`, can install/remove a Windows Startup launcher (`--install-startup` / `--uninstall-startup`), and marks reminders more than 24 hours overdue as missed.
   - `python -m jarvis.daemon --once` runs a single delivery pass.
 
 ### Phase 4 — PDF Notes & Local RAG
@@ -95,13 +95,14 @@ Settings are stored in the SQLite `settings` table and seeded only when missing:
 #### GUI API Endpoints
 
 - `GET /health` — status, llama-server reachability/URL, and voice state.
-- `POST /chat/stream` — JSON message/thinking request; SSE events: `meta`, token deltas, `tool` logs, `metrics` (`tok/s` and token count), and final `done` reply.
-- `POST /chat/upload` — multipart message + files saved under the upload directory; extracts text/PDF context and cached-only image OCR.
+- `POST /chat/stream` — JSON message/thinking request (`think`: `null`/`"auto"`, `true`/`"on"`, or `false`/`"off"`); SSE events: `meta`, token deltas, `tool` logs, `metrics` (`tok/s` and token count), and final `done` reply.
+- `POST /chat/upload` — multipart message + files (plus optional `think` mode `auto`/`on`/`off`) saved under the upload directory; extracts text/PDF context and cached-only image OCR, and returns ordered `tools` log lines for every chained tool call.
 - `POST /voice/dictate/start`, `POST /voice/dictate/stop` — mic dictation controls.
 - `GET /voice/status`, `POST /voice/toggle` — inspect/toggle the background wake listener.
 - `GET /api/settings`, `POST /api/settings` — read/validate/update settings.
 - `POST /api/browse-file` — safe native file picker for `gguf`/`exe`/`onnx`.
-- `GET /reminders` — pending reminders from SQLite.
+- `GET /reminders` — all non-cancelled reminders from SQLite (pending, overdue/fired/missed, and completed) with `status`, `db_status`, `overdue`, `completed`, and `completed_at` fields; stale >24h pending items are marked missed.
+- `POST /reminders/{id}/complete` — persist checkbox completion (`{"completed": true|false}`; omit `completed` to toggle) and return the updated reminder.
 
 ### Phase 8 — Animated Composer Avatar
 
@@ -122,7 +123,7 @@ All tools are validated with strict Pydantic models (no extra keys, strict types
 - `close_app(app_name)` — close/quit/kill a running app. Maps friendly names (`chrome`, `spotify`, etc.) or cached/PATH executables and runs `taskkill /IM <exe> /F` (Windows) or `pkill -f` (POSIX); reports `closed` or `not_running`.
 - `launch_game(game)` — stop `llama-server` first to free VRAM, then launch whitelisted `apex` (Steam 1172470) or `dota2` (Steam 570) via `steam://rungameid/...`; `stops_server=true` ends the CLI with the sign-off.
 - `remember_fact(key, value)` / `forget_fact(key)` — change saved facts only on explicit user request.
-- `set_reminder(message, when)` — local ISO date/time or relative `+15m`/`+2h`/`+1d`.
+- `set_reminder(message, when)` — local ISO date/time, relative `+15m`/`+2h`/`+1d`, or deterministic date phrases (`today`, `tomorrow`, `Friday`, `next Friday`, optional time like `7pm`). Bare 1–12 clock times without AM/PM (`12 30`, `7 15`) return a structured `needs_clarification` question/options instead of guessing.
 - `list_reminders()` / `cancel_reminder(id)` — inspect pending reminders or cancel by positive ID.
 - `read_pdf_notes(path)` — PyMuPDF text extraction page-by-page.
 - `create_pdf(output_path, title, content)` — create a Latin-1-safe PDF with `fpdf2`.

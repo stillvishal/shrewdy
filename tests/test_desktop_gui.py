@@ -290,3 +290,180 @@ def test_gui_launcher_script_uses_dedicated_env_and_launches_desktop_py():
     assert "--reasoning off" not in script
     assert "-WindowStyle Hidden" in script
     assert "JARVIS_GUI_HIDDEN" in script
+
+
+def test_window_title_defaults_and_reflects_custom_assistant_name(monkeypatch):
+    assert desktop.get_window_title({}) == "Jarvis"
+    assert desktop.get_window_title({"assistant_name": "  Friday  "}) == "Friday"
+    monkeypatch.setattr(
+        desktop,
+        "_load_desktop_settings",
+        lambda: {"assistant_name": "Ada"},
+    )
+    assert desktop.get_window_title() == "Ada"
+    assert desktop.resolve_window_title() == "Ada"
+
+
+def test_launch_window_uses_configured_title_and_bridge_updates_it(monkeypatch):
+    created = []
+    events = []
+
+    class FakeWindow:
+        def __init__(self):
+            self.titles = []
+
+        def set_title(self, title):
+            self.titles.append(title)
+
+    fake_window = FakeWindow()
+
+    class FakeGui:
+        def create_window(self, **kwargs):
+            created.append(kwargs)
+            return fake_window
+
+        def start(self):
+            events.append("start")
+
+    monkeypatch.setattr(
+        desktop,
+        "_load_desktop_settings",
+        lambda: {"assistant_name": "Friday"},
+    )
+    monkeypatch.setattr(desktop, "_load_webview", lambda: FakeGui())
+
+    desktop.launch_window("http://127.0.0.1:9999")
+
+    assert len(created) == 1
+    assert created[0]["title"] == "Friday"
+    assert created[0]["url"] == "http://127.0.0.1:9999"
+    bridge = created[0]["js_api"]
+    assert bridge.set_title("Ada") == "Ada"
+    assert fake_window.titles == ["Ada"]
+    assert events == ["start"]
+
+
+def test_packaging_scripts_expose_branding_and_icon_hooks():
+    root = Path(__file__).resolve().parents[1]
+    spec = (root / "packaging" / "Jarvis.spec").read_text(encoding="utf-8")
+    iss = (root / "packaging" / "installer.iss").read_text(encoding="utf-8")
+    build = (root / "scripts" / "build-windows.bat").read_text(
+        encoding="utf-8"
+    )
+
+    assert 'APP_NAME = os.environ.get("JARVIS_APP_NAME", "Jarvis")' in spec
+    assert "ICON_PATH" in spec and "icon=ICON_PATH" in spec
+    assert 'jarvis.ico' in spec
+    assert '#define MyAppName "Jarvis"' in iss
+    assert '#define OutputBaseFilename "JarvisSetup"' in iss
+    assert '#define MyAppExeName "Jarvis.exe"' in iss
+    assert "OutputBaseFilename={#OutputBaseFilename}" in iss
+    assert 'set "APP_NAME=Jarvis"' in build
+    assert 'set "OUTPUT_BASE_FILENAME=JarvisSetup"' in build
+    assert 'set "MY_APP_EXE_NAME=Jarvis.exe"' in build
+    assert "JARVIS_APP_NAME" in build
+
+
+def test_launch_window_passes_configured_icon_to_start(monkeypatch, tmp_path):
+    icon = tmp_path / "custom.ico"
+    icon.write_bytes(b"ico")
+    created = []
+    starts = []
+
+    class FakeGui:
+        def create_window(self, **kwargs):
+            created.append(kwargs)
+            return object()
+
+        def start(self, icon=None):
+            starts.append(icon)
+
+    monkeypatch.setattr(
+        desktop,
+        "_load_desktop_settings",
+        lambda: {"assistant_name": "Friday", "window_icon_path": str(icon)},
+    )
+    monkeypatch.setattr(desktop, "_load_webview", lambda: FakeGui())
+
+    assert desktop.get_window_icon_path() == str(icon)
+    desktop.launch_window("http://127.0.0.1:9999")
+
+    assert len(created) == 1
+    assert created[0]["title"] == "Friday"
+    assert starts == [str(icon)]
+
+
+def test_window_icon_falls_back_to_packaged_icon(monkeypatch, tmp_path):
+    packaging = tmp_path / "packaging"
+    packaging.mkdir()
+    packaged_icon = packaging / "jarvis.ico"
+    packaged_icon.write_bytes(b"ico")
+    monkeypatch.setattr(desktop, "PROJECT_ROOT", tmp_path)
+
+    assert desktop.get_window_icon_path({}) == str(packaged_icon)
+    assert (
+        desktop.get_window_icon_path(
+            {"window_icon_path": str(tmp_path / "missing.ico")}
+        )
+        == str(packaged_icon)
+    )
+
+
+def test_desktop_main_skips_llama_lifecycle_in_cloud_mode(
+    monkeypatch, tmp_path
+):
+    events = []
+    log_file = tmp_path / "jarvis-gui.log"
+
+    class FakeServer:
+        should_exit = False
+        force_exit = False
+
+    class FakeThread:
+        def join(self, timeout=None):
+            events.append(("join", timeout))
+
+    monkeypatch.setattr(desktop, "get_log_path", lambda: log_file)
+    monkeypatch.setattr(
+        desktop,
+        "_load_desktop_settings",
+        lambda: {
+            "backend_mode": "cloud",
+            "model_path": str(tmp_path / "model.gguf"),
+        },
+    )
+    monkeypatch.setattr(
+        desktop,
+        "is_port_listening",
+        lambda: events.append("probe") or False,
+    )
+    monkeypatch.setattr(
+        desktop.subprocess,
+        "Popen",
+        lambda *args, **kwargs: events.append("spawn"),
+    )
+    monkeypatch.setattr(
+        desktop,
+        "stop_llama_server",
+        lambda *args, **kwargs: events.append("stop"),
+    )
+    monkeypatch.setattr(
+        desktop,
+        "start_server",
+        lambda: (
+            FakeServer(),
+            FakeThread(),
+            "http://127.0.0.1:9999",
+        ),
+    )
+    monkeypatch.setattr(desktop, "wait_for_server", lambda url: True)
+    monkeypatch.setattr(
+        desktop, "launch_window", lambda url: events.append(("window", url))
+    )
+
+    assert desktop.main() == 0
+    assert "spawn" not in events
+    assert "probe" not in events
+    assert "stop" not in events
+    assert ("window", "http://127.0.0.1:9999") in events
+    assert "Cloud API mode enabled" in log_file.read_text(encoding="utf-8")

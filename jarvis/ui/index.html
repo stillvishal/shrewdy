@@ -74,6 +74,12 @@
               aria-hidden="true"
             >
               <div class="avatar-listening-ring"></div>
+              <img
+                id="avatar-custom-image"
+                class="avatar-custom-image"
+                alt=""
+                hidden
+              />
               <div class="avatar-thought">
                 <span class="thought-dot"></span>
                 <span class="thought-dot"></span>
@@ -280,12 +286,13 @@
               </button>
               <button
                 id="think-toggle"
-                class="think-chip"
+                class="think-chip mode-auto"
                 type="button"
-                aria-pressed="false"
-                title="Force thinking mode for the next message"
+                data-mode="auto"
+                aria-pressed="mixed"
+                title="Thinking mode: Auto — automatically reasons on complex or tool-heavy prompts (click for Think: ON)"
               >
-                /think
+                Auto
               </button>
               <textarea
                 id="message-input"
@@ -332,7 +339,7 @@
           <div class="drawer-header">
             <div>
               <h2>Reminders</h2>
-              <p>Pending from your local database</p>
+              <p>Pending, overdue, and completed from your local database</p>
             </div>
             <div class="drawer-actions">
               <button
@@ -393,56 +400,143 @@
               required
             />
           </label>
-          <div class="settings-field">
-            <label for="setting-model-path">Model File (.gguf)</label>
-            <div class="settings-input-row">
-              <input
-                id="setting-model-path"
-                name="model_path"
-                type="text"
-                autocomplete="off"
-                placeholder="Path to Qwen3-4B-Q4_K_M.gguf"
-              />
-              <button
-                id="browse-model-path"
-                class="browse-button"
-                type="button"
-                data-browse-target="setting-model-path"
-                data-browse-type="gguf"
-              >
-                Browse...
-              </button>
+
+          <section class="settings-section" aria-labelledby="backend-heading">
+            <div class="settings-section-header">
+              <h3 id="backend-heading">AI Backend / Provider</h3>
+              <p>
+                Run locally with llama-server or connect to a cloud
+                OpenAI-compatible API
+              </p>
             </div>
-            <small>
-              The local .gguf model loaded by llama-server. Leave empty to use
-              JARVIS_MODEL_PATH.
-            </small>
-          </div>
-          <div class="settings-field">
-            <label for="setting-llama-server-path">llama-server Executable</label>
-            <div class="settings-input-row">
-              <input
-                id="setting-llama-server-path"
-                name="llama_server_path"
-                type="text"
-                autocomplete="off"
-                placeholder="Path to llama-server.exe"
-              />
-              <button
-                id="browse-llama-server-path"
-                class="browse-button"
-                type="button"
-                data-browse-target="setting-llama-server-path"
-                data-browse-type="exe"
-              >
-                Browse...
-              </button>
+            <label class="settings-field" for="setting-backend-mode">
+              <span>Backend Mode</span>
+              <select id="setting-backend-mode" name="backend_mode">
+                <option value="local" selected>Local (llama-server)</option>
+                <option value="cloud">Cloud API (OpenAI-compatible)</option>
+              </select>
+              <small>
+                Local uses your own llama-server with no API key. Cloud mode
+                skips llama-server and sends requests to your provider.
+              </small>
+            </label>
+
+            <div id="setting-local-backend-fields" class="settings-subgroup">
+              <div class="settings-field">
+                <label for="setting-model-path">Model File (.gguf)</label>
+                <div class="settings-input-row">
+                  <input
+                    id="setting-model-path"
+                    name="model_path"
+                    type="text"
+                    autocomplete="off"
+                    placeholder="Path to Qwen3-4B-Q4_K_M.gguf"
+                  />
+                  <button
+                    id="browse-model-path"
+                    class="browse-button"
+                    type="button"
+                    data-browse-target="setting-model-path"
+                    data-browse-type="gguf"
+                  >
+                    Browse...
+                  </button>
+                </div>
+                <small>
+                  The local .gguf model loaded by llama-server. Leave empty to
+                  use JARVIS_MODEL_PATH.
+                </small>
+              </div>
+              <div class="settings-field">
+                <label for="setting-llama-server-path"
+                  >llama-server Executable</label
+                >
+                <div class="settings-input-row">
+                  <input
+                    id="setting-llama-server-path"
+                    name="llama_server_path"
+                    type="text"
+                    autocomplete="off"
+                    placeholder="Path to llama-server.exe"
+                  />
+                  <button
+                    id="browse-llama-server-path"
+                    class="browse-button"
+                    type="button"
+                    data-browse-target="setting-llama-server-path"
+                    data-browse-type="exe"
+                  >
+                    Browse...
+                  </button>
+                </div>
+                <small>
+                  Optional llama-server.exe or llama.exe path. Leave empty to
+                  search PATH.
+                </small>
+              </div>
             </div>
-            <small>
-              Optional llama-server.exe or llama.exe path. Leave empty to
-              search PATH.
-            </small>
-          </div>
+
+            <div
+              id="setting-cloud-backend-fields"
+              class="settings-subgroup"
+              hidden
+            >
+              <label class="settings-field" for="setting-provider-preset">
+                <span>Provider Preset</span>
+                <select id="setting-provider-preset" name="provider_preset">
+                  <option value="custom" selected>Custom</option>
+                  <option value="openrouter">OpenRouter</option>
+                  <option value="gemini">Gemini (Google)</option>
+                  <option value="claude">Claude (Anthropic)</option>
+                  <option value="openai">OpenAI</option>
+                </select>
+                <small>
+                  Choose a provider to auto-fill the Base URL, or select Custom
+                  to enter your own endpoint.
+                </small>
+              </label>
+              <label class="settings-field" for="setting-api-base-url">
+                <span>Base URL</span>
+                <input
+                  id="setting-api-base-url"
+                  name="api_base_url"
+                  type="url"
+                  autocomplete="off"
+                  placeholder="https://api.openai.com/v1"
+                />
+                <small>
+                  OpenAI-compatible API base URL. Requests are sent to
+                  &lt;Base URL&gt;/chat/completions.
+                </small>
+              </label>
+              <label class="settings-field" for="setting-api-key">
+                <span>API Key</span>
+                <input
+                  id="setting-api-key"
+                  name="api_key"
+                  type="password"
+                  autocomplete="new-password"
+                  placeholder="Paste API key (leave blank to keep saved key)"
+                />
+                <small>
+                  Stored locally in jarvis.db. Saved keys are masked and never
+                  sent back to the browser.
+                </small>
+              </label>
+              <label class="settings-field" for="setting-api-model">
+                <span>Model ID</span>
+                <input
+                  id="setting-api-model"
+                  name="api_model"
+                  type="text"
+                  autocomplete="off"
+                  placeholder="e.g. gpt-4o-mini or anthropic/claude-3.5-sonnet"
+                />
+                <small>Model identifier sent to the selected provider.</small>
+              </label>
+            </div>
+          </section>
+
           <div class="settings-field">
             <label for="setting-wake-word-model">Wake Word Model</label>
             <div class="settings-input-row">
@@ -482,6 +576,98 @@
             />
             <small>A confidence threshold between 0.0 and 1.0.</small>
           </label>
+
+          <section class="settings-section" aria-labelledby="appearance-heading">
+            <div class="settings-section-header">
+              <h3 id="appearance-heading">Appearance / Branding</h3>
+              <p>Window icon and assistant avatar customization</p>
+            </div>
+            <div class="settings-field">
+              <label for="setting-window-icon-path">Window Icon</label>
+              <input
+                id="setting-window-icon-path"
+                name="window_icon_path"
+                type="text"
+                autocomplete="off"
+                placeholder="C:\path\to\icon.ico or icon folder"
+              />
+              <small>Optional .ico or .png file (or folder containing one).</small>
+            </div>
+            <label class="settings-field" for="setting-avatar-mode">
+              <span>Avatar Mode</span>
+              <select id="setting-avatar-mode" name="avatar_mode">
+                <option value="animated">Animated (default)</option>
+                <option value="photo">Photo</option>
+              </select>
+              <small>
+                Animated uses the built-in animated avatar or custom animated
+                assets; Photo uses a static image with no bounce.
+              </small>
+            </label>
+            <div class="settings-field">
+              <label for="setting-avatar-dir">Avatar Directory</label>
+              <input
+                id="setting-avatar-dir"
+                name="avatar_dir"
+                type="text"
+                autocomplete="off"
+                placeholder="Folder containing idle.* and typing.*"
+              />
+              <small>
+                Optional folder with idle.* and typing.* images
+                (.gif, .webp, .png, .jpg, .jpeg, .svg).
+              </small>
+            </div>
+            <div class="settings-field">
+              <label for="setting-avatar-idle-path">Idle Avatar</label>
+              <input
+                id="setting-avatar-idle-path"
+                name="avatar_idle_path"
+                type="text"
+                autocomplete="off"
+                placeholder="Optional idle image override"
+              />
+            </div>
+            <div class="settings-field">
+              <label for="setting-avatar-typing-path">Typing Avatar</label>
+              <input
+                id="setting-avatar-typing-path"
+                name="avatar_typing_path"
+                type="text"
+                autocomplete="off"
+                placeholder="Optional typing/thinking image override"
+              />
+            </div>
+            <div class="avatar-settings-preview" id="avatar-settings-preview">
+              <span class="avatar-preview-label">Live preview</span>
+              <div class="avatar-preview-cards">
+                <div class="avatar-preview-card" data-preview-kind="idle">
+                  <div class="avatar-preview-frame">
+                    <span class="avatar-preview-fallback" aria-hidden="true"></span>
+                    <img
+                      id="avatar-preview-idle"
+                      class="avatar-preview-image"
+                      alt="Idle avatar preview"
+                      hidden
+                    />
+                  </div>
+                  <span>Idle</span>
+                </div>
+                <div class="avatar-preview-card" data-preview-kind="typing">
+                  <div class="avatar-preview-frame typing">
+                    <span class="avatar-preview-fallback" aria-hidden="true"></span>
+                    <img
+                      id="avatar-preview-typing"
+                      class="avatar-preview-image"
+                      alt="Typing avatar preview"
+                      hidden
+                    />
+                  </div>
+                  <span>Typing / Thinking</span>
+                </div>
+              </div>
+            </div>
+          </section>
           <p id="settings-error" class="settings-error" role="alert" hidden></p>
           <p id="settings-notice" class="settings-notice" role="status" hidden></p>
           <div class="settings-actions">

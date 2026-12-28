@@ -5,6 +5,7 @@ import pytest
 import jarvis.reminders as reminders_module
 from jarvis.reminders import (
     NOTIFICATION_TITLE,
+    ReminderClarificationRequired,
     ReminderError,
     ReminderStore,
     ReminderWorker,
@@ -65,13 +66,95 @@ def test_parse_when_local_iso_and_explicit_offsets():
 
 @pytest.mark.parametrize(
     "value",
-    ["", "   ", None, 5, "tomorrow", "+0m", "+m", "+15s", "2026-12-25T09:59", "2026-12-25T10:00"],
+    ["", "   ", None, 5, "someday", "+0m", "+m", "+15s", "2026-12-25T09:59", "2026-12-25T10:00"],
 )
 def test_parse_when_rejects_invalid_or_past_values(value):
     local_now = datetime(2026, 12, 25, 10, 0, tzinfo=IST)
 
     with pytest.raises(ReminderError):
         parse_when(value, now=local_now)
+
+
+def test_parse_when_resolves_relative_date_words_and_weekdays():
+    monday = datetime(2026, 12, 28, 10, 0, tzinfo=timezone.utc)
+
+    assert parse_when("Friday", now=monday) == datetime(
+        2027, 1, 1, 9, 0, tzinfo=timezone.utc
+    )
+    assert parse_when("next Friday", now=monday) == datetime(
+        2027, 1, 1, 9, 0, tzinfo=timezone.utc
+    )
+    assert parse_when("tomorrow", now=monday) == datetime(
+        2026, 12, 29, 9, 0, tzinfo=timezone.utc
+    )
+    assert parse_when("today at 9pm", now=monday) == datetime(
+        2026, 12, 28, 21, 0, tzinfo=timezone.utc
+    )
+    assert parse_when("friday at 7:15 pm", now=monday) == datetime(
+        2027, 1, 1, 19, 15, tzinfo=timezone.utc
+    )
+    assert parse_when("tomorrow at 12 30 pm", now=monday) == datetime(
+        2026, 12, 29, 12, 30, tzinfo=timezone.utc
+    )
+    assert parse_when("Wednesday", now=datetime(2026, 12, 30, 10, 0, tzinfo=timezone.utc)) == datetime(
+        2027, 1, 6, 9, 0, tzinfo=timezone.utc
+    )
+
+
+@pytest.mark.parametrize(
+    "alias",
+    ["mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri", "sat", "sun"],
+)
+def test_parse_when_accepts_short_weekday_aliases(alias):
+    monday = datetime(2026, 12, 28, 10, 0, tzinfo=timezone.utc)
+    full = {
+        "mon": "monday",
+        "tue": "tuesday",
+        "tues": "tuesday",
+        "wed": "wednesday",
+        "thu": "thursday",
+        "thur": "thursday",
+        "thurs": "thursday",
+        "fri": "friday",
+        "sat": "saturday",
+        "sun": "sunday",
+    }[alias]
+    assert parse_when(alias, now=monday) == parse_when(full, now=monday)
+    assert parse_when(f"on {alias}", now=monday) == parse_when(full, now=monday)
+    assert parse_when(f"next {alias}", now=monday) == parse_when(full, now=monday)
+
+
+def test_parse_when_malformed_when_error_instructs_valid_format():
+    monday = datetime(2026, 12, 28, 10, 0, tzinfo=timezone.utc)
+    with pytest.raises(ReminderError) as excinfo:
+        parse_when("tomorrow, 3 days from now", now=monday)
+    message = str(excinfo.value)
+    assert "tomorrow 18:42" in message
+    assert "saturday" in message
+    assert "ISO" in message
+    assert "retry set_reminder" in message
+
+
+@pytest.mark.parametrize(
+    ("value", "options"),
+    [
+        ("12 30", ["12:30 AM", "12:30 PM"]),
+        ("7 15", ["7:15 AM", "7:15 PM"]),
+        ("tomorrow 7:15", ["7:15 AM", "7:15 PM"]),
+        ("Friday at 12 30", ["12:30 AM", "12:30 PM"]),
+    ],
+)
+def test_parse_when_bare_clock_times_ask_for_am_pm_clarification(
+    value, options
+):
+    monday = datetime(2026, 12, 28, 10, 0, tzinfo=timezone.utc)
+
+    with pytest.raises(ReminderClarificationRequired) as excinfo:
+        parse_when(value, now=monday)
+
+    assert excinfo.value.options == options
+    assert "AM" in str(excinfo.value)
+    assert "PM" in str(excinfo.value)
 
 
 def test_parse_when_defaults_to_local_now(monkeypatch):
@@ -320,3 +403,39 @@ def test_reminders_persist_across_store_instances(tmp_path):
     assert [(reminder.id, reminder.message) for reminder in pending] == [
         (created.id, "Persisted")
     ]
+
+
+def test_completion_toggle_persists_and_excludes_from_pending_claims(tmp_path):
+    store = make_store(tmp_path)
+    reminder = store.add("Finish task", NOW + timedelta(hours=1))
+
+    completed = store.set_completed(reminder.id, True)
+
+    assert completed is not None
+    assert completed.completed_at == NOW
+    assert store.get(reminder.id).completed_at == NOW
+    assert store.list_pending() == []
+    assert [item.id for item in store.list_all()] == [reminder.id]
+    assert store.cancel(reminder.id) is False
+    assert store.claim_due(NOW + timedelta(hours=2)) == []
+
+    reopened = make_store(tmp_path)
+    stored = reopened.get(reminder.id)
+    assert stored.completed_at == NOW
+    toggled = reopened.set_completed(reminder.id)
+    assert toggled is not None and toggled.completed_at is None
+    assert [item.id for item in reopened.list_pending()] == [reminder.id]
+    assert reopened.set_completed(999) is None
+
+
+def test_completed_overdue_reminder_is_not_marked_missed(tmp_path):
+    store = make_store(tmp_path)
+    reminder = store.add("Done already", NOW - timedelta(hours=30))
+    store.set_completed(reminder.id, True)
+
+    assert store.is_overdue(store.get(reminder.id)) is False
+    assert store.mark_overdue_missed(NOW) == 0
+    assert store.claim_due(NOW) == []
+    stored = store.get(reminder.id)
+    assert stored.status == "pending"
+    assert stored.completed_at == NOW

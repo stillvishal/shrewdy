@@ -4,11 +4,15 @@
 Build from the repository root with:
     pyinstaller packaging\\Jarvis.spec --noconfirm --clean
 
-Produces a windowed, one-directory bundle at dist\\Jarvis\\Jarvis.exe.
+Produces a windowed, one-directory bundle at dist\\<APP_NAME>\\<APP_NAME>.exe
+(default: dist\\Jarvis\\Jarvis.exe). Rename by changing APP_NAME below or
+setting JARVIS_APP_NAME. Drop an icon at packaging\\jarvis.ico (or set
+JARVIS_ICON to an .ico path) and it is picked up automatically by PyInstaller.
 Mutable user data is created under %APPDATA%\\Jarvis at runtime; large
 language models, user databases, and OCR model weights stay external.
 """
 
+import os
 from pathlib import Path
 
 try:
@@ -23,7 +27,16 @@ PROJECT_ROOT = PACKAGING_DIR.parent
 UI_DIR = PROJECT_ROOT / "jarvis" / "ui"
 VOICES_DIR = PROJECT_ROOT / "voices"
 
+# --- Branding knobs (change these to rename the app) ---
+APP_NAME = os.environ.get("JARVIS_APP_NAME", "Jarvis").strip() or "Jarvis"
+ICON_FILE = Path(
+    os.environ.get("JARVIS_ICON", str(PACKAGING_DIR / "jarvis.ico"))
+).expanduser()
+ICON_PATH = str(ICON_FILE) if ICON_FILE.is_file() else None
+
 datas = [(str(UI_DIR), "jarvis/ui")]
+if ICON_PATH is not None:
+    datas.append((ICON_PATH, "packaging"))
 
 # Bundle only small default voice assets that ship alongside the project.
 if VOICES_DIR.is_dir():
@@ -130,7 +143,8 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="Jarvis",
+    name=APP_NAME,
+    icon=ICON_PATH,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -146,5 +160,5 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="Jarvis",
+    name=APP_NAME,
 )

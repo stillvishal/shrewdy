@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sqlite3
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
-from .client import JarvisClient, JarvisError
+from .client import JarvisClient, JarvisError, resolve_backend_config
 from .config import (
     get_base_url,
     get_db_path,
@@ -42,6 +44,314 @@ GAME_SIGNOFF = (
 class TurnResult:
     reply: str
     offline: bool = False
+
+
+_PENDING_REMINDER_KEY = "pending_reminder_clarification"
+_MERIDIEM_CHOICE_RE = re.compile(r"^\s*([ap])\.?\s*m\.?\s*$", re.IGNORECASE)
+_WEEKDAY_PATTERN = (
+    r"mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|"
+    r"thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?"
+)
+_REMINDER_CUE_RE = re.compile(
+    r"^\s*(?:(?:please|hey\s+jarvis)\s+)?"
+    r"(?:(?:can|could|would)\s+you\s+(?:please\s+)?)?"
+    r"(?:"
+    r"(?:set|create|add|make)\s+(?:a\s+|an\s+|the\s+)?reminder"
+    r"|remind\s+me"
+    r")\b(?P<body>.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+_CLOCK_CANDIDATE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?P<hour>\d{1,2})"
+    r"(?:[\s:](?P<minute>\d{2}))?"
+    r"(?![A-Za-z0-9])"
+)
+_DATE_TAIL_RE = re.compile(
+    r"(?:(?P<prefix>next|on|for)\s+)?"
+    r"(?P<day>today|tomorrow|(?:" + _WEEKDAY_PATTERN + r"))\s*$",
+    re.IGNORECASE,
+)
+_AT_FOR_TAIL_RE = re.compile(r"\b(?:at|for)\s*$", re.IGNORECASE)
+_MERIDIEM_TAIL_RE = re.compile(r"^(?:a\.?m\.?|p\.?m\.?)\b", re.IGNORECASE)
+_DURATION_UNIT_RE = re.compile(
+    r"^(?:hours?|hrs?|minutes?|mins?|days?|weeks?|months?|seconds?|secs?)\b",
+    re.IGNORECASE,
+)
+
+
+def _session_state(services: Any) -> dict[str, Any] | None:
+    if services is None:
+        return None
+    state = getattr(services, "session_state", None)
+    if isinstance(state, dict):
+        return state
+    state = getattr(services, "_jarvis_session_state", None)
+    if isinstance(state, dict):
+        return state
+    try:
+        setattr(services, "_jarvis_session_state", {})
+    except Exception:
+        return None
+    state = getattr(services, "_jarvis_session_state", None)
+    return state if isinstance(state, dict) else None
+
+
+def _get_pending_reminder(services: Any) -> dict[str, Any] | None:
+    state = _session_state(services)
+    if state is None:
+        return None
+    pending = state.get(_PENDING_REMINDER_KEY)
+    return pending if isinstance(pending, dict) else None
+
+
+def _set_pending_reminder(services: Any, pending: dict[str, Any]) -> None:
+    state = _session_state(services)
+    if state is not None:
+        state[_PENDING_REMINDER_KEY] = pending
+
+
+def _clear_pending_reminder(services: Any) -> None:
+    state = _session_state(services)
+    if state is not None:
+        state.pop(_PENDING_REMINDER_KEY, None)
+
+
+def _parse_meridiem_choice(text: Any) -> str | None:
+    if not isinstance(text, str):
+        return None
+    match = _MERIDIEM_CHOICE_RE.fullmatch(text)
+    if match is None:
+        return None
+    return "AM" if match.group(1).lower() == "a" else "PM"
+
+
+def _tool_arguments_dict(arguments: Any) -> dict[str, Any]:
+    if isinstance(arguments, dict):
+        return arguments
+    if not isinstance(arguments, str):
+        return {}
+    try:
+        parsed = json.loads(arguments)
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _json_payload(content: Any) -> dict[str, Any] | None:
+    if isinstance(content, dict):
+        return content
+    if not isinstance(content, str):
+        return None
+    try:
+        parsed = json.loads(content)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _record_reminder_tool_outcome(
+    services: Any,
+    name: Any,
+    arguments: Any,
+    outcome: ToolOutcome,
+) -> None:
+    if services is None or name != "set_reminder":
+        return
+    payload = _json_payload(outcome.content)
+    if not isinstance(payload, dict):
+        return
+    status = payload.get("status")
+    if status == "scheduled":
+        _clear_pending_reminder(services)
+        return
+    if status != "needs_clarification":
+        return
+    args = _tool_arguments_dict(arguments)
+    message = payload.get("message", args.get("message"))
+    when = payload.get("when", args.get("when"))
+    if not isinstance(message, str) or not message.strip():
+        return
+    if not isinstance(when, str) or not when.strip():
+        return
+    _set_pending_reminder(
+        services,
+        {
+            "message": " ".join(message.split()),
+            "when": when.strip(),
+            "field": payload.get("field", "when"),
+            "options": payload.get("options", []),
+        },
+    )
+
+
+def _format_reminder_due(due_at: Any) -> str:
+    if not isinstance(due_at, str) or not due_at.strip():
+        return ""
+    try:
+        parsed = datetime.fromisoformat(due_at)
+    except ValueError:
+        return due_at
+    hour12 = parsed.hour % 12 or 12
+    meridiem = "AM" if parsed.hour < 12 else "PM"
+    return (
+        f"{parsed.strftime('%a %d %b %Y')}, "
+        f"{hour12}:{parsed.minute:02d} {meridiem}"
+    )
+
+
+def _clean_reminder_fragment(fragment: str) -> str:
+    cleaned = fragment.strip().strip(",;:.!? ")
+    cleaned = re.sub(
+        r"^(?:that\s+|to\s+|about\s+|for\s+)", "", cleaned, flags=re.IGNORECASE
+    )
+    cleaned = re.sub(
+        r"\s+(?:please|thanks|thank you)$", "", cleaned, flags=re.IGNORECASE
+    )
+    cleaned = " ".join(cleaned.split())
+    if cleaned.lower() in {"please", "thanks", "thank you"}:
+        return ""
+    return cleaned
+
+
+def _parse_deterministic_bare_reminder(
+    services: Any, user_message: str
+) -> tuple[str, str] | None:
+    """Extract (message, when) for obvious bare-time reminder requests."""
+    if services is None or getattr(services, "reminders", None) is None:
+        return None
+    text = user_message.strip()
+    if not text:
+        return None
+    cue = _REMINDER_CUE_RE.match(text)
+    if cue is None:
+        return None
+    body = cue.group("body")
+    for candidate in _CLOCK_CANDIDATE_RE.finditer(body):
+        hour = int(candidate.group("hour"))
+        minute = int(candidate.group("minute") or "0")
+        if not 1 <= hour <= 12 or not 0 <= minute <= 59:
+            continue
+        before = body[: candidate.start()]
+        indicator = _AT_FOR_TAIL_RE.search(before)
+        if indicator is None:
+            continue
+        after = body[candidate.end() :]
+        stripped_after = after.lstrip()
+        if _MERIDIEM_TAIL_RE.match(stripped_after):
+            continue
+        if _DURATION_UNIT_RE.match(stripped_after):
+            continue
+        if stripped_after.startswith(":") or stripped_after[:1].isdigit():
+            continue
+        clock_text = candidate.group(0).strip()
+        before_indicator = before[: indicator.start()].rstrip()
+        date_match = _DATE_TAIL_RE.search(before_indicator)
+        if date_match is not None:
+            prefix_word = (date_match.group("prefix") or "").lower()
+            day = date_match.group("day")
+            date_phrase = f"next {day}" if prefix_word == "next" else day
+            when = f"{date_phrase} {clock_text}"
+            clause_start = date_match.start()
+        else:
+            when = clock_text
+            clause_start = indicator.start()
+        prefix = _clean_reminder_fragment(body[:clause_start])
+        suffix = _clean_reminder_fragment(body[candidate.end() :])
+        message = prefix or suffix or "Reminder"
+        return message, when
+    return None
+
+
+def _resolve_deterministic_bare_reminder(
+    services: Any,
+    user_message: str,
+    *,
+    on_tool: Callable[[str], None] | None = None,
+) -> TurnResult | None:
+    parsed = _parse_deterministic_bare_reminder(services, user_message)
+    if parsed is None:
+        return None
+    message, when = parsed
+    tool_line = "[tool: set_reminder]"
+    if on_tool is not None:
+        on_tool(tool_line)
+    else:
+        print(tool_line, flush=True)
+    arguments = {"message": message, "when": when}
+    outcome = execute_tool("set_reminder", arguments, services=services)
+    _record_reminder_tool_outcome(services, "set_reminder", arguments, outcome)
+    payload = _json_payload(outcome.content)
+    if outcome.ok and isinstance(payload, dict):
+        if payload.get("status") == "needs_clarification":
+            question = payload.get("question")
+            if isinstance(question, str) and question.strip():
+                return TurnResult(reply=strip_markdown(question.strip()))
+            return TurnResult(
+                reply="Please clarify AM or PM for that reminder time."
+            )
+        if payload.get("status") == "scheduled":
+            saved_message = payload.get("message", message)
+            due_text = _format_reminder_due(payload.get("due_at"))
+            if due_text:
+                reply = f"Reminder set for {due_text}: {saved_message}."
+            else:
+                reply = f"Reminder set: {saved_message}."
+            return TurnResult(reply=strip_markdown(reply))
+    error = payload.get("error") if isinstance(payload, dict) else None
+    return TurnResult(
+        reply=f"I couldn't set that reminder: {error or 'unknown error'}."
+    )
+
+
+def _resolve_pending_reminder_clarification(
+    services: Any,
+    user_message: str,
+    *,
+    on_tool: Callable[[str], None] | None = None,
+) -> TurnResult | None:
+    pending = _get_pending_reminder(services)
+    if pending is None:
+        return None
+    choice = _parse_meridiem_choice(user_message)
+    if choice is None:
+        # The user moved on to another request; do not apply a stale AM/PM later.
+        _clear_pending_reminder(services)
+        return None
+    message = pending.get("message")
+    when = pending.get("when")
+    if (
+        not isinstance(message, str)
+        or not message.strip()
+        or not isinstance(when, str)
+        or not when.strip()
+    ):
+        _clear_pending_reminder(services)
+        return None
+    resolved_when = f"{when.strip()} {choice}"
+    tool_line = "[tool: set_reminder]"
+    if on_tool is not None:
+        on_tool(tool_line)
+    else:
+        print(tool_line, flush=True)
+    outcome = execute_tool(
+        "set_reminder",
+        {"message": message, "when": resolved_when},
+        services=services,
+    )
+    _clear_pending_reminder(services)
+    payload = _json_payload(outcome.content)
+    if outcome.ok and isinstance(payload, dict) and payload.get("status") == "scheduled":
+        saved_message = payload.get("message", message)
+        due_text = _format_reminder_due(payload.get("due_at"))
+        if due_text:
+            reply = f"Reminder set for {due_text}: {saved_message}."
+        else:
+            reply = f"Reminder set: {saved_message}."
+        return TurnResult(reply=strip_markdown(reply))
+    error = payload.get("error") if isinstance(payload, dict) else None
+    return TurnResult(
+        reply=f"I couldn't set that reminder: {error or 'unknown error'}."
+    )
 
 
 def _stderr(message: str) -> None:
@@ -193,6 +503,16 @@ def run_turn(
     on_token: Callable[[str], None] | None = None,
     on_tool: Callable[[str], None] | None = None,
 ) -> TurnResult:
+    pending_result = _resolve_pending_reminder_clarification(
+        services, user_message, on_tool=on_tool
+    )
+    if pending_result is not None:
+        return pending_result
+    deterministic_result = _resolve_deterministic_bare_reminder(
+        services, user_message, on_tool=on_tool
+    )
+    if deterministic_result is not None:
+        return deterministic_result
     facts_store = getattr(services, "facts", None)
     facts = facts_store.prompt_lines() if facts_store is not None else []
     assistant_name = _assistant_name_from_services(services)
@@ -247,6 +567,9 @@ def run_turn(
                     outcome = execute_tool(name, arguments)
                 else:
                     outcome = execute_tool(name, arguments, services=services)
+                _record_reminder_tool_outcome(
+                    services, name, arguments, outcome
+                )
             messages.append(
                 {
                     "role": "tool",
@@ -409,7 +732,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 1
     services = JarvisServices.from_database(db)
-    client = JarvisClient(base_url=args.base_url, model=args.model, timeout=args.timeout)
+    backend_config = resolve_backend_config(
+        services.settings,
+        timeout=args.timeout,
+        fallback_base_url=args.base_url,
+        fallback_model=args.model,
+    )
+    client = JarvisClient(
+        base_url=backend_config["base_url"],
+        model=backend_config["model"],
+        timeout=backend_config["timeout"],
+        backend_mode=backend_config["backend_mode"],
+        api_key=backend_config["api_key"],
+    )
     if args.voice:
         # Imported lazily so text mode and tests never require audio packages.
         from .voice.loop import run_voice_cli

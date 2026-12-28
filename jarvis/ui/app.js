@@ -37,6 +37,19 @@
   const settingsSave = document.getElementById("settings-save");
   const settingsNotice = document.getElementById("settings-notice");
   const settingAssistantName = document.getElementById("setting-assistant-name");
+  const settingBackendMode = document.getElementById("setting-backend-mode");
+  const settingLocalBackendFields = document.getElementById(
+    "setting-local-backend-fields"
+  );
+  const settingCloudBackendFields = document.getElementById(
+    "setting-cloud-backend-fields"
+  );
+  const settingProviderPreset = document.getElementById(
+    "setting-provider-preset"
+  );
+  const settingApiBaseUrl = document.getElementById("setting-api-base-url");
+  const settingApiKey = document.getElementById("setting-api-key");
+  const settingApiModel = document.getElementById("setting-api-model");
   const settingModelPath = document.getElementById("setting-model-path");
   const settingLlamaServerPath = document.getElementById(
     "setting-llama-server-path"
@@ -45,6 +58,23 @@
   const settingWakeWordThreshold = document.getElementById(
     "setting-wake-word-threshold"
   );
+  const settingWindowIconPath = document.getElementById(
+    "setting-window-icon-path"
+  );
+  const settingAvatarMode = document.getElementById("setting-avatar-mode");
+  const settingAvatarDir = document.getElementById("setting-avatar-dir");
+  const settingAvatarIdlePath = document.getElementById(
+    "setting-avatar-idle-path"
+  );
+  const settingAvatarTypingPath = document.getElementById(
+    "setting-avatar-typing-path"
+  );
+  const avatarCustomImage = document.getElementById("avatar-custom-image");
+  const avatarSettingsPreview = document.getElementById(
+    "avatar-settings-preview"
+  );
+  const avatarPreviewIdle = document.getElementById("avatar-preview-idle");
+  const avatarPreviewTyping = document.getElementById("avatar-preview-typing");
   const setupModal = document.getElementById("setup-modal");
   const setupForm = document.getElementById("setup-form");
   const setupError = document.getElementById("setup-error");
@@ -58,7 +88,7 @@
   );
   const setupWakeWordModel = document.getElementById("setup-wake-word-model");
 
-  let thinkEnabled = false;
+  let thinkMode = "auto";
   let streaming = false;
   let recording = false;
   let dictationBusy = false;
@@ -73,11 +103,23 @@
     model_path: "",
     llama_server_path: "",
     setup_completed: false,
+    window_icon_path: "",
+    avatar_mode: "animated",
+    avatar_dir: "",
+    avatar_idle_path: "",
+    avatar_typing_path: "",
+    backend_mode: "local",
+    api_base_url: "",
+    api_key: "",
+    api_model: "",
   };
   let pendingFiles = [];
   let nextFileId = 0;
   let avatarState = "idle";
   let avatarReplyTimer = null;
+  let avatarMode = "animated";
+  let avatarAssetGeneration = 0;
+  const failedAvatarAssets = new Set();
 
   const AVATAR_STATES = [
     "idle",
@@ -86,6 +128,45 @@
     "listening",
     "replying",
   ];
+
+  const PROVIDER_PRESET_BASE_URLS = {
+    custom: "",
+    openrouter: "https://openrouter.ai/api/v1",
+    gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
+    claude: "https://api.anthropic.com/v1",
+    openai: "https://api.openai.com/v1",
+  };
+
+  const THINK_MODES = ["auto", "on", "off"];
+  const THINK_MODE_UI = {
+    auto: {
+      label: "Auto",
+      title:
+        "Thinking mode: Auto — automatically reasons on complex or tool-heavy prompts (click for Think: ON)",
+      pressed: "mixed",
+    },
+    on: {
+      label: "Think: ON",
+      title:
+        "Thinking mode: Think ON — forces reasoning for the next message (click for Think: OFF)",
+      pressed: "true",
+    },
+    off: {
+      label: "Think: OFF",
+      title:
+        "Thinking mode: Think OFF — disables reasoning for the next message (click for Auto)",
+      pressed: "false",
+    },
+  };
+
+  const REMINDER_MUTATING_TOOLS = new Set([
+    "set_reminder",
+    "cancel_reminder",
+    "delete_reminder",
+    "complete_reminder",
+    "update_reminder",
+    "edit_reminder",
+  ]);
 
   function setAvatarState(state) {
     const nextState = AVATAR_STATES.includes(state) ? state : "idle";
@@ -99,6 +180,203 @@
         candidate === nextState
       );
     }
+    updateAvatarCustomImage();
+  }
+
+  function normalizeAvatarMode(value) {
+    return value === "photo" ? "photo" : "animated";
+  }
+
+  function normalizeBackendMode(value) {
+    return value === "cloud" ? "cloud" : "local";
+  }
+
+  function detectProviderPreset(baseUrl) {
+    const normalized = String(baseUrl || "")
+      .trim()
+      .replace(/\/+$/, "");
+    if (!normalized) {
+      return "custom";
+    }
+    for (const [key, presetUrl] of Object.entries(
+      PROVIDER_PRESET_BASE_URLS,
+    )) {
+      if (key !== "custom" && presetUrl === normalized) {
+        return key;
+      }
+    }
+    return "custom";
+  }
+
+  function updateBackendFields() {
+    const mode = normalizeBackendMode(settingBackendMode?.value);
+    if (settingLocalBackendFields) {
+      settingLocalBackendFields.hidden = mode === "cloud";
+    }
+    if (settingCloudBackendFields) {
+      settingCloudBackendFields.hidden = mode !== "cloud";
+    }
+  }
+
+  function updateApiKeyPlaceholder(settings) {
+    if (!settingApiKey) {
+      return;
+    }
+    const hasSaved = Boolean(settings && settings.api_key);
+    settingApiKey.placeholder = hasSaved
+      ? "•••••••• saved — leave blank to keep"
+      : "Paste API key";
+  }
+
+  function settingsHasCustomAvatar(settings) {
+    if (!settings) {
+      return false;
+    }
+    return Boolean(
+      String(settings.avatar_idle_path || "").trim() ||
+        String(settings.avatar_typing_path || "").trim() ||
+        String(settings.avatar_dir || "").trim()
+    );
+  }
+
+  function avatarAssetUrl(kind) {
+    return `/assets/custom-avatar?kind=${encodeURIComponent(
+      kind
+    )}&v=${avatarAssetGeneration}`;
+  }
+
+  function hideCustomAvatar() {
+    if (!avatarCustomImage || !composerAvatar) {
+      return;
+    }
+    avatarCustomImage.onload = null;
+    avatarCustomImage.onerror = null;
+    avatarCustomImage.removeAttribute("src");
+    avatarCustomImage.dataset.requestedUrl = "";
+    avatarCustomImage.hidden = true;
+    composerAvatar.classList.remove("has-custom-avatar");
+  }
+
+  function loadComposerAvatarAsset(kind, fallbackKind) {
+    if (!avatarCustomImage || !composerAvatar) {
+      return;
+    }
+    const url = avatarAssetUrl(kind);
+    if (failedAvatarAssets.has(url)) {
+      if (fallbackKind && fallbackKind !== kind) {
+        loadComposerAvatarAsset(fallbackKind, null);
+      } else {
+        hideCustomAvatar();
+      }
+      return;
+    }
+    avatarCustomImage.dataset.requestedUrl = url;
+    avatarCustomImage.onload = () => {
+      if (avatarCustomImage.dataset.requestedUrl !== url) {
+        return;
+      }
+      avatarCustomImage.hidden = false;
+      composerAvatar.classList.add("has-custom-avatar");
+    };
+    avatarCustomImage.onerror = () => {
+      if (avatarCustomImage.dataset.requestedUrl !== url) {
+        return;
+      }
+      failedAvatarAssets.add(url);
+      if (fallbackKind && fallbackKind !== kind) {
+        loadComposerAvatarAsset(fallbackKind, null);
+      } else {
+        hideCustomAvatar();
+      }
+    };
+    avatarCustomImage.src = url;
+  }
+
+  function updateAvatarCustomImage(settings) {
+    const active = settings || currentSettings;
+    if (!composerAvatar || !avatarCustomImage) {
+      return;
+    }
+    if (!settingsHasCustomAvatar(active)) {
+      hideCustomAvatar();
+      return;
+    }
+    if (avatarMode === "photo") {
+      loadComposerAvatarAsset("idle", null);
+      return;
+    }
+    if (avatarState === "idle" || avatarState === "listening") {
+      loadComposerAvatarAsset("idle", null);
+    } else {
+      loadComposerAvatarAsset("typing", "idle");
+    }
+  }
+
+  function setPreviewImage(image, url) {
+    if (!image) {
+      return;
+    }
+    if (!url) {
+      image.onload = null;
+      image.onerror = null;
+      image.removeAttribute("src");
+      image.dataset.requestedUrl = "";
+      image.hidden = true;
+      return;
+    }
+    image.dataset.requestedUrl = url;
+    image.onload = () => {
+      if (image.dataset.requestedUrl === url) {
+        image.hidden = false;
+      }
+    };
+    image.onerror = () => {
+      if (image.dataset.requestedUrl === url) {
+        image.hidden = true;
+      }
+    };
+    image.src = url;
+  }
+
+  function updateAvatarPreview(settings) {
+    const active = settings || currentSettings;
+    const mode = normalizeAvatarMode(active && active.avatar_mode);
+    if (avatarSettingsPreview) {
+      avatarSettingsPreview.classList.toggle("photo-mode", mode === "photo");
+    }
+    const hasCustom = settingsHasCustomAvatar(active);
+    if (!hasCustom) {
+      setPreviewImage(avatarPreviewIdle, null);
+      setPreviewImage(avatarPreviewTyping, null);
+      return;
+    }
+    if (mode === "photo") {
+      const url = avatarAssetUrl("idle");
+      setPreviewImage(avatarPreviewIdle, url);
+      setPreviewImage(avatarPreviewTyping, url);
+      return;
+    }
+    setPreviewImage(avatarPreviewIdle, avatarAssetUrl("idle"));
+    setPreviewImage(avatarPreviewTyping, avatarAssetUrl("typing"));
+  }
+
+  function applyAvatarAppearance(settings) {
+    const active = settings || currentSettings;
+    avatarMode = normalizeAvatarMode(active && active.avatar_mode);
+    avatarAssetGeneration += 1;
+    failedAvatarAssets.clear();
+    if (composerAvatar) {
+      composerAvatar.classList.toggle(
+        "avatar-mode-photo",
+        avatarMode === "photo"
+      );
+      composerAvatar.classList.toggle(
+        "avatar-mode-animated",
+        avatarMode !== "photo"
+      );
+    }
+    updateAvatarCustomImage(active);
+    updateAvatarPreview(active);
   }
 
   function clearAvatarReplyTimer() {
@@ -133,9 +411,35 @@
   function setLlamaStatus(online) {
     llamaStatus.classList.toggle("online", online);
     llamaStatus.classList.toggle("offline", !online);
+    llamaStatus.title = "Local llama-server status";
     llamaStatusText.textContent = online
       ? "llama-server online"
       : "llama-server offline";
+  }
+
+  function setCloudStatus(model, ready) {
+    const online = Boolean(ready);
+    const label = model ? `Cloud API: ${model}` : "Cloud API: not configured";
+    llamaStatus.classList.toggle("online", online);
+    llamaStatus.classList.toggle("offline", !online);
+    llamaStatus.title = online
+      ? "Cloud API backend configured"
+      : "Cloud API backend not configured";
+    llamaStatusText.textContent = label;
+  }
+
+  function syncNativeWindowTitle(name) {
+    try {
+      const api = window.pywebview && window.pywebview.api;
+      if (api && typeof api.set_title === "function") {
+        const result = api.set_title(name);
+        if (result && typeof result.catch === "function") {
+          result.catch(() => {});
+        }
+      }
+    } catch (_error) {
+      // Native title sync is optional; the browser tab title still updates.
+    }
   }
 
   function applyAssistantName(name) {
@@ -143,6 +447,7 @@
       typeof name === "string" && name.trim() ? name.trim() : "Jarvis";
     const initial = cleaned.charAt(0).toUpperCase();
     document.title = cleaned;
+    syncNativeWindowTitle(cleaned);
     if (assistantNameEl) {
       assistantNameEl.textContent = cleaned;
     }
@@ -192,6 +497,42 @@
         data.setup_completed !== undefined
           ? normalizeSetupCompleted(data.setup_completed)
           : Boolean(base.setup_completed),
+      window_icon_path:
+        data.window_icon_path !== undefined
+          ? data.window_icon_path || ""
+          : base.window_icon_path || "",
+      avatar_mode: normalizeAvatarMode(
+        data.avatar_mode !== undefined
+          ? data.avatar_mode
+          : base.avatar_mode || "animated"
+      ),
+      avatar_dir:
+        data.avatar_dir !== undefined
+          ? data.avatar_dir || ""
+          : base.avatar_dir || "",
+      avatar_idle_path:
+        data.avatar_idle_path !== undefined
+          ? data.avatar_idle_path || ""
+          : base.avatar_idle_path || "",
+      avatar_typing_path:
+        data.avatar_typing_path !== undefined
+          ? data.avatar_typing_path || ""
+          : base.avatar_typing_path || "",
+      backend_mode: normalizeBackendMode(
+        data.backend_mode !== undefined
+          ? data.backend_mode
+          : base.backend_mode || "local",
+      ),
+      api_base_url:
+        data.api_base_url !== undefined
+          ? data.api_base_url || ""
+          : base.api_base_url || "",
+      api_key:
+        data.api_key !== undefined ? data.api_key || "" : base.api_key || "",
+      api_model:
+        data.api_model !== undefined
+          ? data.api_model || ""
+          : base.api_model || "",
     };
   }
 
@@ -202,6 +543,23 @@
     if (settingAssistantName) {
       settingAssistantName.value = settings.assistant_name || "Jarvis";
     }
+    if (settingBackendMode) {
+      settingBackendMode.value = normalizeBackendMode(settings.backend_mode);
+    }
+    if (settingProviderPreset) {
+      settingProviderPreset.value = detectProviderPreset(settings.api_base_url);
+    }
+    if (settingApiBaseUrl) {
+      settingApiBaseUrl.value = settings.api_base_url || "";
+    }
+    if (settingApiKey) {
+      settingApiKey.value = "";
+    }
+    if (settingApiModel) {
+      settingApiModel.value = settings.api_model || "";
+    }
+    updateApiKeyPlaceholder(settings);
+    updateBackendFields();
     if (settingModelPath) {
       settingModelPath.value = settings.model_path || "";
     }
@@ -217,6 +575,22 @@
         ? String(threshold)
         : "0.5";
     }
+    if (settingWindowIconPath) {
+      settingWindowIconPath.value = settings.window_icon_path || "";
+    }
+    if (settingAvatarMode) {
+      settingAvatarMode.value = normalizeAvatarMode(settings.avatar_mode);
+    }
+    if (settingAvatarDir) {
+      settingAvatarDir.value = settings.avatar_dir || "";
+    }
+    if (settingAvatarIdlePath) {
+      settingAvatarIdlePath.value = settings.avatar_idle_path || "";
+    }
+    if (settingAvatarTypingPath) {
+      settingAvatarTypingPath.value = settings.avatar_typing_path || "";
+    }
+    applyAvatarAppearance(settings);
   }
 
   function populateSetupForm(settings) {
@@ -375,9 +749,18 @@
       return;
     }
     const assistantName = (settingAssistantName?.value || "").trim();
+    const backendModeValue = normalizeBackendMode(settingBackendMode?.value);
+    const apiBaseUrl = (settingApiBaseUrl?.value || "").trim();
+    const apiModel = (settingApiModel?.value || "").trim();
+    const apiKeyValue = (settingApiKey?.value || "").trim();
     const modelPath = (settingModelPath?.value || "").trim();
     const llamaServerPath = (settingLlamaServerPath?.value || "").trim();
     const wakeWordModel = (settingWakeWordModel?.value || "").trim();
+    const windowIconPath = (settingWindowIconPath?.value || "").trim();
+    const avatarModeValue = normalizeAvatarMode(settingAvatarMode?.value);
+    const avatarDir = (settingAvatarDir?.value || "").trim();
+    const avatarIdlePath = (settingAvatarIdlePath?.value || "").trim();
+    const avatarTypingPath = (settingAvatarTypingPath?.value || "").trim();
     const rawThreshold = settingWakeWordThreshold?.value;
     const wakeWordThreshold =
       rawThreshold === undefined || rawThreshold === ""
@@ -388,17 +771,29 @@
     if (settingsSave) {
       settingsSave.disabled = true;
     }
+    const settingsPayload = {
+      assistant_name: assistantName,
+      backend_mode: backendModeValue,
+      api_base_url: apiBaseUrl,
+      api_model: apiModel,
+      model_path: modelPath,
+      llama_server_path: llamaServerPath,
+      wake_word_model: wakeWordModel,
+      wake_word_threshold: wakeWordThreshold,
+      window_icon_path: windowIconPath,
+      avatar_mode: avatarModeValue,
+      avatar_dir: avatarDir,
+      avatar_idle_path: avatarIdlePath,
+      avatar_typing_path: avatarTypingPath,
+    };
+    if (apiKeyValue && !/^[*•]+$/.test(apiKeyValue)) {
+      settingsPayload.api_key = apiKeyValue;
+    }
     try {
       const response = await fetch("/api/settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          assistant_name: assistantName,
-          model_path: modelPath,
-          llama_server_path: llamaServerPath,
-          wake_word_model: wakeWordModel,
-          wake_word_threshold: wakeWordThreshold,
-        }),
+        body: JSON.stringify(settingsPayload),
       });
       if (!response.ok) {
         throw new Error(await readErrorDetail(response));
@@ -407,14 +802,23 @@
       currentSettings = settingsFromPayload(data, {
         ...currentSettings,
         assistant_name: assistantName,
+        backend_mode: backendModeValue,
+        api_base_url: apiBaseUrl,
+        api_model: apiModel,
         model_path: modelPath,
         llama_server_path: llamaServerPath,
         wake_word_model: wakeWordModel,
         wake_word_threshold: wakeWordThreshold,
+        window_icon_path: windowIconPath,
+        avatar_mode: avatarModeValue,
+        avatar_dir: avatarDir,
+        avatar_idle_path: avatarIdlePath,
+        avatar_typing_path: avatarTypingPath,
       });
       applyAssistantName(currentSettings.assistant_name);
       populateSettingsForm(currentSettings);
       populateSetupForm(currentSettings);
+      fetchHealth();
       if (data.restart_required) {
         showSettingsNotice(
           "Settings saved. Restart Jarvis to apply the new model or llama-server path."
@@ -548,10 +952,12 @@
       }
       bubble.appendChild(attachments);
     }
+    let toolLogsEl = null;
     if (options && options.toolLogs) {
-      const logs = document.createElement("div");
-      logs.className = "tool-logs";
-      bubble.appendChild(logs);
+      toolLogsEl = document.createElement("div");
+      toolLogsEl.className = "tool-logs";
+      toolLogsEl.hidden = true;
+      bubble.appendChild(toolLogsEl);
     }
     row.appendChild(bubble);
     let meta = null;
@@ -563,7 +969,17 @@
     }
     chatEl.appendChild(row);
     scrollToBottom();
-    return { row, bubble, content, meta, thoughtBadge: null, metricsPill: null };
+    return {
+      row,
+      bubble,
+      content,
+      meta,
+      thoughtBadge: null,
+      metricsPill: null,
+      timingDetails: null,
+      toolLogs: [],
+      toolLogsEl,
+    };
   }
 
   function updateMessageMetaVisibility(message) {
@@ -596,6 +1012,99 @@
     updateMessageMetaVisibility(message);
   }
 
+  function formatTimingMetric(timings, tokensKey, msKey, rateKey) {
+    const parts = [];
+    const tokens = Number(timings[tokensKey]);
+    parts.push(
+      Number.isFinite(tokens) && tokens >= 0
+        ? `${Math.round(tokens)} tokens`
+        : "— tokens",
+    );
+    const ms = Number(timings[msKey]);
+    parts.push(
+      Number.isFinite(ms) && ms >= 0 ? `${ms.toFixed(1)} ms` : "— ms",
+    );
+    const rate = Number(timings[rateKey]);
+    parts.push(
+      Number.isFinite(rate) && rate >= 0
+        ? `${rate.toFixed(1)} tok/s`
+        : "— tok/s",
+    );
+    return parts.join(" · ");
+  }
+
+  function setMessageTimingBreakdown(message, timings) {
+    if (
+      !message ||
+      !message.meta ||
+      !timings ||
+      typeof timings !== "object"
+    ) {
+      return;
+    }
+    let details = message.timingDetails;
+    if (!details || !details.isConnected) {
+      details = document.createElement("details");
+      details.className = "message-timings";
+      details.open = false;
+      const summary = document.createElement("summary");
+      summary.className = "timings-toggle";
+      summary.textContent = "Timings";
+      summary.title = "Show prompt, output, and total turn timing breakdown";
+      details.appendChild(summary);
+      const breakdown = document.createElement("div");
+      breakdown.className = "timing-breakdown";
+      details.appendChild(breakdown);
+      message.meta.appendChild(details);
+      message.timingDetails = details;
+    }
+    const breakdown = details.querySelector(".timing-breakdown");
+    if (!breakdown) {
+      return;
+    }
+    breakdown.innerHTML = "";
+    const totalSeconds = Number(timings.total_seconds);
+    const totalText =
+      Number.isFinite(totalSeconds) && totalSeconds >= 0
+        ? `${totalSeconds.toFixed(2)} s`
+        : "— s";
+    const rows = [
+      [
+        "Prompt eval",
+        formatTimingMetric(
+          timings,
+          "prompt_n",
+          "prompt_ms",
+          "prompt_per_second",
+        ),
+      ],
+      [
+        "Output eval",
+        formatTimingMetric(
+          timings,
+          "predicted_n",
+          "predicted_ms",
+          "predicted_per_second",
+        ),
+      ],
+      ["Total turn", totalText],
+    ];
+    for (const [label, value] of rows) {
+      const row = document.createElement("div");
+      row.className = "timing-row";
+      const labelEl = document.createElement("span");
+      labelEl.className = "timing-label";
+      labelEl.textContent = label;
+      const valueEl = document.createElement("span");
+      valueEl.className = "timing-value";
+      valueEl.textContent = value;
+      row.appendChild(labelEl);
+      row.appendChild(valueEl);
+      breakdown.appendChild(row);
+    }
+    updateMessageMetaVisibility(message);
+  }
+
   function setMessageMetrics(message, metrics) {
     if (!message || !message.meta || !metrics) {
       return;
@@ -610,34 +1119,64 @@
       const tokens = Math.round(tokenCountRaw);
       parts.push(tokens === 1 ? "1 token" : `${tokens} tokens`);
     }
-    if (!parts.length) {
-      return;
+    if (parts.length) {
+      if (!message.metricsPill) {
+        const pill = document.createElement("span");
+        pill.className = "message-metrics";
+        message.meta.appendChild(pill);
+        message.metricsPill = pill;
+      }
+      message.metricsPill.textContent = parts.join(" · ");
     }
-    if (!message.metricsPill) {
-      const pill = document.createElement("span");
-      pill.className = "message-metrics";
-      message.meta.appendChild(pill);
-      message.metricsPill = pill;
+    if (metrics.timings && typeof metrics.timings === "object") {
+      setMessageTimingBreakdown(message, metrics.timings);
     }
-    message.metricsPill.textContent = parts.join(" · ");
-    updateMessageMetaVisibility(message);
+    if (parts.length || message.timingDetails) {
+      updateMessageMetaVisibility(message);
+    }
   }
 
   function addToolLog(message, toolText) {
-    if (!message || !message.bubble) {
+    if (
+      !message ||
+      !message.bubble ||
+      typeof toolText !== "string" ||
+      !toolText
+    ) {
       return;
     }
-    let logs = message.bubble.querySelector(".tool-logs");
-    if (!logs) {
-      logs = document.createElement("div");
-      logs.className = "tool-logs";
-      message.bubble.appendChild(logs);
+    if (!Array.isArray(message.toolLogs)) {
+      message.toolLogs = [];
     }
+    message.toolLogs.push(toolText);
+    let logs = message.toolLogsEl;
+    if (!logs || !logs.isConnected) {
+      logs = message.bubble.querySelector(".tool-logs");
+      if (!logs) {
+        logs = document.createElement("div");
+        logs.className = "tool-logs";
+        message.bubble.appendChild(logs);
+      }
+      message.toolLogsEl = logs;
+    }
+    logs.hidden = false;
     const chip = document.createElement("span");
     chip.className = "tool-chip";
     chip.textContent = toolText;
     logs.appendChild(chip);
     scrollToBottom();
+  }
+
+  function reminderToolName(toolText) {
+    if (typeof toolText !== "string") {
+      return "";
+    }
+    const match = /^\[tool:\s*([^\]]+)\]/.exec(toolText.trim());
+    return match ? match[1].trim() : "";
+  }
+
+  function toolRequiresReminderRefresh(toolText) {
+    return REMINDER_MUTATING_TOOLS.has(reminderToolName(toolText));
   }
 
   async function fetchHealth() {
@@ -647,18 +1186,26 @@
         throw new Error("health check failed");
       }
       const data = await response.json();
-      const reachable = Boolean(
-        data.llama_reachable ??
-          (typeof data.llama_server === "boolean"
-            ? data.llama_server
-            : data.llama_server === "online")
-      );
-      setLlamaStatus(reachable);
+      if (data.backend_mode === "cloud") {
+        setCloudStatus(data.api_model || "", Boolean(data.cloud_ready));
+      } else {
+        const reachable = Boolean(
+          data.llama_reachable ??
+            (typeof data.llama_server === "boolean"
+              ? data.llama_server
+              : data.llama_server === "online")
+        );
+        setLlamaStatus(reachable);
+      }
       if (typeof data.voice_active === "boolean" && !voiceActive) {
         setVoiceStatus(data.voice_active, null);
       }
     } catch (_error) {
-      setLlamaStatus(false);
+      if (normalizeBackendMode(currentSettings.backend_mode) === "cloud") {
+        setCloudStatus(currentSettings.api_model || "", false);
+      } else {
+        setLlamaStatus(false);
+      }
     }
   }
 
@@ -697,25 +1244,129 @@
     }
   }
 
+  function reminderStateFor(reminder, completedOverride) {
+    const completed =
+      completedOverride !== undefined
+        ? Boolean(completedOverride)
+        : Boolean(
+            reminder.completed ||
+              reminder.status === "completed" ||
+              reminder.completed_at,
+          );
+    if (completed) {
+      return "completed";
+    }
+    const dueTime = reminder.due_at ? Date.parse(reminder.due_at) : Number.NaN;
+    const overdue = Boolean(
+      reminder.overdue ||
+        reminder.status === "overdue" ||
+        reminder.status === "missed" ||
+        reminder.db_status === "missed" ||
+        (Number.isFinite(dueTime) && dueTime <= Date.now()),
+    );
+    return overdue ? "overdue" : "pending";
+  }
+
+  function applyReminderCardState(card, state) {
+    if (!card) {
+      return;
+    }
+    const nextState = ["pending", "overdue", "completed"].includes(state)
+      ? state
+      : "pending";
+    card.classList.remove("pending", "overdue", "completed");
+    card.classList.add(nextState);
+    card.dataset.state = nextState;
+    const dot = card.querySelector(".reminder-status-dot");
+    if (dot) {
+      dot.classList.remove("pending", "overdue", "completed");
+      dot.classList.add(nextState);
+    }
+    const checkbox = card.querySelector(".reminder-checkbox");
+    if (checkbox) {
+      checkbox.checked = nextState === "completed";
+    }
+  }
+
+  async function toggleReminderCompleted(reminder, checkbox) {
+    const completed = Boolean(checkbox.checked);
+    const card = checkbox.closest(".reminder-card");
+    applyReminderCardState(
+      card,
+      completed ? "completed" : reminderStateFor(reminder, false),
+    );
+    checkbox.disabled = true;
+    try {
+      const response = await fetch(
+        `/reminders/${encodeURIComponent(reminder.id)}/complete`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ completed }),
+        },
+      );
+      if (!response.ok) {
+        throw new Error(await readErrorDetail(response));
+      }
+      await fetchReminders();
+    } catch (_error) {
+      if (card) {
+        applyReminderCardState(card, reminderStateFor(reminder));
+      }
+      await fetchReminders();
+    } finally {
+      checkbox.disabled = false;
+    }
+  }
+
   function renderReminders(reminders) {
     remindersList.innerHTML = "";
     remindersCount.textContent = String(reminders.length);
     if (!reminders.length) {
       const empty = document.createElement("p");
       empty.className = "muted";
-      empty.textContent = "No pending reminders, sir.";
+      empty.textContent = "No reminders, sir.";
       remindersList.appendChild(empty);
       return;
     }
     for (const reminder of reminders) {
+      const state = reminderStateFor(reminder);
       const card = document.createElement("div");
-      card.className = "reminder-card";
+      card.className = `reminder-card ${state}`;
+      card.dataset.state = state;
+      card.dataset.reminderId = String(reminder.id);
+
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.className = "reminder-checkbox";
+      checkbox.checked = state === "completed";
+      checkbox.setAttribute(
+        "aria-label",
+        state === "completed"
+          ? `Mark reminder "${reminder.message || ""}" as not completed`
+          : `Mark reminder "${reminder.message || ""}" as completed`,
+      );
+      checkbox.addEventListener("change", () =>
+        toggleReminderCompleted(reminder, checkbox),
+      );
+
+      const dot = document.createElement("span");
+      dot.className = `reminder-status-dot ${state}`;
+      dot.setAttribute("aria-hidden", "true");
+
+      const body = document.createElement("div");
+      body.className = "reminder-card-body";
       const message = document.createElement("p");
+      message.className = "reminder-message";
       message.textContent = reminder.message || "";
       const time = document.createElement("time");
       time.textContent = reminder.due_at || "";
-      card.appendChild(message);
-      card.appendChild(time);
+      body.appendChild(message);
+      body.appendChild(time);
+
+      card.appendChild(checkbox);
+      card.appendChild(dot);
+      card.appendChild(body);
       remindersList.appendChild(card);
     }
   }
@@ -893,6 +1544,11 @@
     // Clear the composer attachment chips immediately on Send.
     clearPendingFiles();
     clearAvatarReplyTimer();
+    const thinkModeForTurn = thinkMode;
+    const thinkPayload = thinkPayloadForMode(thinkModeForTurn);
+    if (thinkModeForTurn !== "auto") {
+      setThinkMode("auto");
+    }
     streaming = true;
     sendButton.disabled = true;
     micButton.disabled = true;
@@ -911,11 +1567,24 @@
     let completed = false;
     let receivedText = false;
     let replied = false;
+    let remindersChanged = false;
+
+    function handleToolEvent(toolText) {
+      if (typeof toolText !== "string" || !toolText) {
+        return;
+      }
+      addToolLog(assistant, toolText);
+      if (toolRequiresReminderRefresh(toolText)) {
+        remindersChanged = true;
+        fetchReminders();
+      }
+    }
 
     try {
       if (files.length) {
         const form = new FormData();
         form.append("message", messageText);
+        form.append("think", thinkModeForTurn);
         for (const file of files) {
           form.append("files", file, file.name);
         }
@@ -927,6 +1596,10 @@
           throw new Error(await readErrorDetail(response));
         }
         const data = await response.json();
+        const toolEvents = Array.isArray(data.tools) ? data.tools : [];
+        for (const toolText of toolEvents) {
+          handleToolEvent(toolText);
+        }
         const reply = stripMarkdown(data.reply || "");
         assistant.content.textContent = reply || "Done.";
         if (data.meta) {
@@ -945,7 +1618,7 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             message: messageText,
-            think: thinkEnabled ? true : null,
+            think: thinkPayload,
           }),
         });
 
@@ -988,7 +1661,7 @@
               scrollToBottom();
             }
             if (typeof event.tool === "string" && event.tool) {
-              addToolLog(assistant, event.tool);
+              handleToolEvent(event.tool);
             }
             if (event.done) {
               completed = true;
@@ -1025,6 +1698,9 @@
       streaming = false;
       sendButton.disabled = false;
       micButton.disabled = false;
+      if (remindersChanged) {
+        fetchReminders();
+      }
       if (usedUpload && replied) {
         setAvatarState("replying");
         avatarReplyTimer = setTimeout(() => {
@@ -1166,14 +1842,42 @@
     input.style.height = `${Math.min(input.scrollHeight, 150)}px`;
   }
 
+  function applyThinkModeUi() {
+    if (!thinkToggle) {
+      return;
+    }
+    const ui = THINK_MODE_UI[thinkMode] || THINK_MODE_UI.auto;
+    thinkToggle.textContent = ui.label;
+    thinkToggle.title = ui.title;
+    thinkToggle.setAttribute("aria-label", ui.title);
+    thinkToggle.setAttribute("aria-pressed", ui.pressed);
+    thinkToggle.dataset.mode = thinkMode;
+    for (const mode of THINK_MODES) {
+      thinkToggle.classList.toggle(`mode-${mode}`, mode === thinkMode);
+    }
+    thinkToggle.classList.toggle("active", thinkMode === "on");
+  }
+
+  function setThinkMode(mode) {
+    thinkMode = THINK_MODES.includes(mode) ? mode : "auto";
+    applyThinkModeUi();
+  }
+
+  function thinkPayloadForMode(mode) {
+    if (mode === "on") {
+      return true;
+    }
+    if (mode === "off") {
+      return false;
+    }
+    return null;
+  }
+
   thinkToggle.addEventListener("click", () => {
-    thinkEnabled = !thinkEnabled;
-    thinkToggle.classList.toggle("active", thinkEnabled);
-    thinkToggle.setAttribute("aria-pressed", String(thinkEnabled));
-    thinkToggle.title = thinkEnabled
-      ? "Thinking mode is ON for the next message"
-      : "Force thinking mode for the next message";
+    const index = THINK_MODES.indexOf(thinkMode);
+    setThinkMode(THINK_MODES[(index + 1) % THINK_MODES.length]);
   });
+  applyThinkModeUi();
 
   voiceToggle.addEventListener("click", toggleVoice);
   remindersToggle.addEventListener("click", () =>
@@ -1198,6 +1902,27 @@
   }
   if (settingsForm) {
     settingsForm.addEventListener("submit", saveSettings);
+  }
+  if (settingAvatarMode) {
+    settingAvatarMode.addEventListener("change", () => {
+      const previewSettings = {
+        ...currentSettings,
+        avatar_mode: normalizeAvatarMode(settingAvatarMode.value),
+      };
+      applyAvatarAppearance(previewSettings);
+    });
+  }
+  if (settingBackendMode) {
+    settingBackendMode.addEventListener("change", updateBackendFields);
+  }
+  if (settingProviderPreset) {
+    settingProviderPreset.addEventListener("change", () => {
+      const preset = settingProviderPreset.value;
+      const presetUrl = PROVIDER_PRESET_BASE_URLS[preset];
+      if (settingApiBaseUrl && preset !== "custom" && presetUrl) {
+        settingApiBaseUrl.value = presetUrl;
+      }
+    });
   }
   if (setupForm) {
     setupForm.addEventListener("submit", saveSetup);
@@ -1239,6 +1964,9 @@
     }
   });
 
+  window.addEventListener("pywebviewready", () =>
+    applyAssistantName(currentSettings.assistant_name)
+  );
   fetchSettings();
   fetchHealth();
   fetchVoiceStatus();
