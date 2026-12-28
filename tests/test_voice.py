@@ -5,17 +5,17 @@ import sys
 import numpy as np
 import pytest
 
-import jarvis.cli as cli
-from jarvis.client import JarvisError
-from jarvis.tools.registry import ToolOutcome
-from jarvis.voice import VoiceError
-from jarvis.voice import audio as voice_audio
-from jarvis.voice import loop as voice_loop
-from jarvis.voice.audio import AudioCapture, pcm_rms
-from jarvis.voice.loop import UnifiedVoiceLoop, VoiceLoop, play_chime, run_voice_cli
-from jarvis.voice.stt import WhisperTranscriber
-from jarvis.voice.tts import PiperSpeaker
-from jarvis.voice.wakeword import WakeWordDetector
+import shrewdy.cli as cli
+from shrewdy.client import ShrewdyError
+from shrewdy.tools.registry import ToolOutcome
+from shrewdy.voice import VoiceError
+from shrewdy.voice import audio as voice_audio
+from shrewdy.voice import loop as voice_loop
+from shrewdy.voice.audio import AudioCapture, pcm_rms
+from shrewdy.voice.loop import UnifiedVoiceLoop, VoiceLoop, play_chime, run_voice_cli
+from shrewdy.voice.stt import WhisperTranscriber
+from shrewdy.voice.tts import PiperSpeaker
+from shrewdy.voice.wakeword import WakeWordDetector
 
 
 class FakeClient:
@@ -79,13 +79,13 @@ class FakeWakeModel:
 def test_wakeword_detects_above_threshold_and_scores_below():
     model = FakeWakeModel(
         [
-            {"hey_jarvis": 0.2},
-            {"hey_jarvis": 0.2},
-            {"hey_jarvis": 0.9},
-            {"other_model": 0.1, "hey_jarvis": 0.55},
+            {"hey_shrewdy": 0.2},
+            {"hey_shrewdy": 0.2},
+            {"hey_shrewdy": 0.9},
+            {"other_model": 0.1, "hey_shrewdy": 0.55},
         ]
     )
-    detector = WakeWordDetector("hey_jarvis", threshold=0.5, model=model)
+    detector = WakeWordDetector("hey_shrewdy", threshold=0.5, model=model)
     chunk = np.zeros(1280, dtype=np.int16)
 
     assert detector.score(chunk) == pytest.approx(0.2)
@@ -102,21 +102,21 @@ def test_wakeword_detects_above_threshold_and_scores_below():
 
 def test_wakeword_model_factory_receives_configured_phrase():
     received = []
-    model = FakeWakeModel([{"hey_jarvis": 0.8}])
+    model = FakeWakeModel([{"hey_shrewdy": 0.8}])
 
     def factory(phrase):
         received.append(phrase)
         return model
 
-    detector = WakeWordDetector("hey_jarvis", model_factory=factory)
+    detector = WakeWordDetector("hey_shrewdy", model_factory=factory)
     assert detector.is_wake(np.zeros(80, dtype=np.int16)) is True
-    assert received == ["hey_jarvis"]
+    assert received == ["hey_shrewdy"]
 
 
 def test_wakeword_missing_dependency_fails_gracefully(monkeypatch):
     monkeypatch.setitem(sys.modules, "openwakeword", None)
     monkeypatch.setitem(sys.modules, "openwakeword.model", None)
-    detector = WakeWordDetector("hey_jarvis")
+    detector = WakeWordDetector("hey_shrewdy")
 
     with pytest.raises(VoiceError, match="openwakeword"):
         detector.is_wake(np.zeros(1280, dtype=np.int16))
@@ -124,7 +124,7 @@ def test_wakeword_missing_dependency_fails_gracefully(monkeypatch):
 
 def test_wakeword_prediction_errors_become_voice_error():
     model = FakeWakeModel([RuntimeError("bad frame")])
-    detector = WakeWordDetector("hey_jarvis", model=model)
+    detector = WakeWordDetector("hey_shrewdy", model=model)
 
     with pytest.raises(VoiceError, match="Wake-word prediction failed"):
         detector.score(np.zeros(1280, dtype=np.int16))
@@ -132,7 +132,7 @@ def test_wakeword_prediction_errors_become_voice_error():
 
 def test_wakeword_validates_threshold():
     with pytest.raises(ValueError):
-        WakeWordDetector("hey_jarvis", threshold=0)
+        WakeWordDetector("hey_shrewdy", threshold=0)
 
 
 # --- audio capture ---------------------------------------------------------
@@ -428,7 +428,7 @@ def test_piper_speaker_wraps_audio_output_open_error(tmp_path):
 
 
 class ScriptedDetector:
-    wake_phrase = "hey_jarvis"
+    wake_phrase = "hey_shrewdy"
 
     def __init__(self, wakes):
         self.wakes = list(wakes)
@@ -636,7 +636,7 @@ def test_voice_loop_wake_record_tool_reply_speak_and_exit(monkeypatch):
     assert "[listening...]" in outputs
     assert "[tool: open_folder]" in outputs
     assert "You (voice): open downloads please" in outputs
-    assert "Jarvis: Opened downloads, sir." in outputs
+    assert "Shrewdy: Opened downloads, sir." in outputs
     assert outputs[-1] == "Voice loop stopped."
     assert speaker.spoken == ["Opened downloads, sir."]
     # History stored for follow-up voice turns.
@@ -680,11 +680,11 @@ def test_voice_loop_reports_model_error_and_continues():
         [speech_chunk(), speech_chunk()],
     )
     detector = ScriptedDetector([True, True])
-    transcriber = ScriptedTranscriber(["hello jarvis", "exit"])
+    transcriber = ScriptedTranscriber(["hello shrewdy", "exit"])
     speaker = ScriptedSpeaker()
     outputs = []
     errors = []
-    client = FailingThenFakeClient([JarvisError("server down")])
+    client = FailingThenFakeClient([ShrewdyError("server down")])
 
     loop = VoiceLoop(
         client,
@@ -818,8 +818,8 @@ def test_unified_loop_shares_history_speaks_only_voice_and_chimes_before_listeni
     # Voice turn reply is spoken; typed turn reply is text-only.
     assert speaker.spoken == ["It is blue."]
     assert "You (voice): what color is my favorite" in outputs
-    assert "Jarvis: It is blue." in outputs
-    assert "Jarvis: You asked about blue." in outputs
+    assert "Shrewdy: It is blue." in outputs
+    assert "Shrewdy: You asked about blue." in outputs
 
     # Typed turn sees the voice turn in shared history.
     second_messages = client.calls[1]["messages"]
@@ -891,7 +891,7 @@ def test_unified_typed_turn_logs_tools_and_auto_thinks_without_speaking(monkeypa
     assert "[tool: open_folder]" in outputs
     assert "[auto-think]" in outputs
     assert client.calls[0]["enable_thinking"] is True
-    assert "Jarvis: Downloads is open, sir." in outputs
+    assert "Shrewdy: Downloads is open, sir." in outputs
     assert speaker.spoken == []
 
 
@@ -961,9 +961,9 @@ def test_unified_execute_turn_locked_streams_tokens_for_text_and_voice_turns():
             "say something", enable_thinking=False, speak_sentences=True
         )
 
-    assert streamed[:voice_start] == ["Jarvis: ", "Hello", " there.", "\n"]
-    assert streamed[voice_start:] == ["Jarvis: ", "Spoken", " reply.", "\n"]
-    # Streamed turns are not followed by a duplicate full "Jarvis: ..." block.
+    assert streamed[:voice_start] == ["Shrewdy: ", "Hello", " there.", "\n"]
+    assert streamed[voice_start:] == ["Shrewdy: ", "Spoken", " reply.", "\n"]
+    # Streamed turns are not followed by a duplicate full "Shrewdy: ..." block.
     assert outputs == []
     assert [message["content"] for message in loop.history] == [
         "hi",
@@ -1022,7 +1022,7 @@ def test_unified_voice_turn_speaks_sentences_as_tokens_arrive_and_flushes_tail()
 
     assert speaker.spoken == ["First sentence.", "Second one!", "tail end"]
     assert [event[1] for event in events if event[0] == "stream"] == [
-        "Jarvis: ",
+        "Shrewdy: ",
         "First",
         " sentence.",
         " Second",
@@ -1056,7 +1056,7 @@ def test_unified_voice_turn_speaks_sentences_as_tokens_arrive_and_flushes_tail()
     # Streaming tokens and per-sentence speech all happen while holding the lock.
     assert all(event[2] == 1 for event in events)
     assert "You (voice): talk to me" in outputs
-    assert "Jarvis: **First** sentence. Second one! tail end" not in outputs
+    assert "Shrewdy: **First** sentence. Second one! tail end" not in outputs
     assert loop.history[-1]["content"] == "First sentence. Second one! tail end"
 
 
@@ -1084,7 +1084,7 @@ def test_unified_typed_streaming_turn_never_speaks():
 
     assert loop._text_loop() == 0
     assert streamed == [
-        "Jarvis: ",
+        "Shrewdy: ",
         "Hello",
         " there.",
         " General",
@@ -1092,7 +1092,7 @@ def test_unified_typed_streaming_turn_never_speaks():
         "\n",
     ]
     assert speaker.spoken == []
-    assert "Jarvis: Hello there. General Kenobi!" not in outputs
+    assert "Shrewdy: Hello there. General Kenobi!" not in outputs
 
 
 def test_play_chime_uses_soft_sounddevice_tone_on_windows(monkeypatch):
@@ -1585,15 +1585,15 @@ def test_load_wav_audio_decodes_pcm16_with_wave_and_numpy(tmp_path):
 
 
 def test_parse_args_voice_flags_and_env_defaults(monkeypatch):
-    monkeypatch.setenv("JARVIS_WAKE_WORD", "hey_jarvis")
-    monkeypatch.setenv("JARVIS_WAKE_THRESHOLD", "0.7")
-    monkeypatch.setenv("JARVIS_STT_MODEL", "small.en")
-    monkeypatch.setenv("JARVIS_PIPER_VOICE", "/tmp/voice.onnx")
+    monkeypatch.setenv("SHREWDY_WAKE_WORD", "hey_shrewdy")
+    monkeypatch.setenv("SHREWDY_WAKE_THRESHOLD", "0.7")
+    monkeypatch.setenv("SHREWDY_STT_MODEL", "small.en")
+    monkeypatch.setenv("SHREWDY_PIPER_VOICE", "/tmp/voice.onnx")
 
     args = cli.parse_args(["--voice"])
 
     assert args.voice is True
-    assert args.wake_word == "hey_jarvis"
+    assert args.wake_word == "hey_shrewdy"
     assert args.wake_threshold == 0.7
     assert args.stt_model == "small.en"
     assert args.piper_voice == "/tmp/voice.onnx"
@@ -1603,21 +1603,21 @@ def test_parse_args_voice_defaults_off():
     args = cli.parse_args([])
 
     assert args.voice is False
-    assert args.wake_word == "hey_jarvis"
+    assert args.wake_word == "hey_shrewdy"
     assert args.wake_threshold == 0.5
     assert args.stt_model == "base.en"
 
 
 def test_main_voice_flag_delegates_to_voice_loop(monkeypatch, tmp_path):
-    db_path = tmp_path / "jarvis.db"
-    monkeypatch.setenv("JARVIS_DB_PATH", str(db_path))
+    db_path = tmp_path / "shrewdy.db"
+    monkeypatch.setenv("SHREWDY_DB_PATH", str(db_path))
     calls = []
 
     def fake_run_voice_cli(client, *, services=None, **kwargs):
         calls.append({"client": client, "services": services, "kwargs": kwargs})
         return 0
 
-    import jarvis.voice.loop as voice_loop
+    import shrewdy.voice.loop as voice_loop
 
     monkeypatch.setattr(voice_loop, "run_voice_cli", fake_run_voice_cli)
 
@@ -1628,7 +1628,7 @@ def test_main_voice_flag_delegates_to_voice_loop(monkeypatch, tmp_path):
                 "--model",
                 "test-model",
                 "--wake-word",
-                "hey_jarvis",
+                "hey_shrewdy",
                 "--wake-threshold",
                 "0.6",
                 "--stt-model",
@@ -1642,7 +1642,7 @@ def test_main_voice_flag_delegates_to_voice_loop(monkeypatch, tmp_path):
     assert len(calls) == 1
     assert calls[0]["services"] is not None
     assert calls[0]["kwargs"] == {
-        "wake_word": "hey_jarvis",
+        "wake_word": "hey_shrewdy",
         "wake_threshold": 0.6,
         "stt_model": "small.en",
         "piper_voice_path": str(tmp_path / "voice.onnx"),

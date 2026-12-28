@@ -7,7 +7,12 @@ apps_cache.json
 .venv-win/
 *:Zone.Identifier
 voices/*.onnx
-# Build artifacts & caches
+# Local databases, logs, and build artifacts
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.egg-info/
 build/
 dist/
 __pycache__/

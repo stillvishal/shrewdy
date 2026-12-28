@@ -1,0 +1,2 @@
+[console_scripts]
+shrewdy = shrewdy.cli:main

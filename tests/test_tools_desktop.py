@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from jarvis.tools import desktop
-from jarvis.tools.desktop import ToolError
+from shrewdy.tools import desktop
+from shrewdy.tools.desktop import ToolError
 
 
 @pytest.fixture
@@ -595,7 +595,7 @@ def test_launch_game_stops_llama_before_opening_steam(
 
 
 def test_launch_game_uses_configured_process_name(windows, monkeypatch, run):
-    monkeypatch.setenv("JARVIS_LLAMA_PROCESS", "llama-server.exe")
+    monkeypatch.setenv("SHREWDY_LLAMA_PROCESS", "llama-server.exe")
     monkeypatch.setattr(desktop.os, "startfile", lambda _target: None, raising=False)
 
     result = desktop.launch_game("apex")

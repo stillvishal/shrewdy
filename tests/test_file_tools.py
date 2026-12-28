@@ -2,9 +2,9 @@ import json
 
 import pytest
 
-from jarvis.tools import registry
-from jarvis.tools.desktop import ToolError
-from jarvis.tools.files import copy_file
+from shrewdy.tools import registry
+from shrewdy.tools.desktop import ToolError
+from shrewdy.tools.files import copy_file
 
 
 def test_copy_file_copies_including_binary_and_creates_parent_dirs(tmp_path):

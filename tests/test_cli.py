@@ -4,11 +4,11 @@ from datetime import datetime, timezone
 
 import pytest
 
-import jarvis.cli as cli
-from jarvis.client import JarvisError
-from jarvis.services import JarvisServices
-from jarvis.storage import Database
-from jarvis.tools.registry import ToolOutcome
+import shrewdy.cli as cli
+from shrewdy.client import ShrewdyError
+from shrewdy.services import ShrewdyServices
+from shrewdy.storage import Database
+from shrewdy.tools.registry import ToolOutcome
 
 
 class FakeClient:
@@ -120,12 +120,12 @@ def test_single_turn_sends_system_prompt_and_user_message():
 
     assert code == 0
     assert errors == []
-    assert "Jarvis: At your service." in outputs
+    assert "Shrewdy: At your service." in outputs
     assert len(client.calls) == 1
     assert client.calls[0]["enable_thinking"] is False
     messages = client.calls[0]["messages"]
     assert [message["role"] for message in messages] == ["system", "user"]
-    assert "Jarvis" in messages[0]["content"]
+    assert "Shrewdy" in messages[0]["content"]
     assert messages[1]["content"] == "Hello"
     assert [tool["function"]["name"] for tool in client.calls[0]["tools"]] == [
         "open_folder",
@@ -163,7 +163,7 @@ def test_history_is_kept_between_turns():
         "reply one",
         "two",
     ]
-    assert "Jarvis: reply two" in outputs
+    assert "Shrewdy: reply two" in outputs
 
 
 def test_clear_resets_history():
@@ -210,7 +210,7 @@ def test_auto_thinking_enables_complex_prompt_and_prints_indicator():
     assert errors == []
     assert client.calls[0]["enable_thinking"] is True
     assert "[auto-think]" in outputs
-    assert "Jarvis: Attention weighs token relationships." in outputs
+    assert "Shrewdy: Attention weighs token relationships." in outputs
 
 
 def test_auto_thinking_leaves_simple_command_fast():
@@ -238,12 +238,12 @@ def test_streamed_tokens_are_printed_immediately_with_flush(monkeypatch):
     assert code == 0
     assert errors == []
     assert print_calls == [
-        (("Jarvis: ",), {"end": "", "flush": True}),
+        (("Shrewdy: ",), {"end": "", "flush": True}),
         (("Hello",), {"end": "", "flush": True}),
         ((" world",), {"end": "", "flush": True}),
         (("\n",), {"end": "", "flush": True}),
     ]
-    assert "Jarvis: Hello world" in outputs
+    assert "Shrewdy: Hello world" in outputs
 
 
 def test_run_cli_streams_tokens_to_injected_stream_fn():
@@ -256,8 +256,8 @@ def test_run_cli_streams_tokens_to_injected_stream_fn():
 
     assert code == 0
     assert errors == []
-    assert streamed == ["Jarvis: ", "Hello", " world", "\n"]
-    assert "Jarvis: Hello world" in outputs
+    assert streamed == ["Shrewdy: ", "Hello", " world", "\n"]
+    assert "Shrewdy: Hello world" in outputs
 
 
 def test_streaming_tool_round_buffers_tool_call_then_streams_final_reply(monkeypatch):
@@ -281,9 +281,9 @@ def test_streaming_tool_round_buffers_tool_call_then_streams_final_reply(monkeyp
     assert code == 0
     assert errors == []
     assert len(client.calls) == 2
-    assert streamed == ["Jarvis: ", "Chrome", " is", " up,", " sir.", "\n"]
+    assert streamed == ["Shrewdy: ", "Chrome", " is", " up,", " sir.", "\n"]
     assert "[tool: launch_app]" in outputs
-    assert "Jarvis: Chrome is up, sir." in outputs
+    assert "Shrewdy: Chrome is up, sir." in outputs
 
 
 def test_tool_execution_prints_tool_log_line(monkeypatch):
@@ -304,9 +304,9 @@ def test_tool_execution_prints_tool_log_line(monkeypatch):
         outputs[0],
         "[auto-think]",
         "[tool: open_folder]",
-        "Jarvis: Done.",
+        "Shrewdy: Done.",
     ]
-    assert "Jarvis ready" in outputs[0]
+    assert "Shrewdy ready" in outputs[0]
 
 
 def test_markdown_is_stripped_from_non_streamed_reply():
@@ -318,7 +318,7 @@ def test_markdown_is_stripped_from_non_streamed_reply():
 
     assert code == 0
     assert errors == []
-    assert "Jarvis: This is very important, sir." in outputs
+    assert "Shrewdy: This is very important, sir." in outputs
 
 
 def test_markdown_is_stripped_from_streamed_thinking_reply():
@@ -335,8 +335,8 @@ def test_markdown_is_stripped_from_streamed_thinking_reply():
     assert errors == []
     assert client.calls[0]["enable_thinking"] is True
     assert "[auto-think]" in outputs
-    assert "".join(streamed) == "Jarvis: This is very important, sir.\n"
-    assert "Jarvis: This is very important, sir." in outputs
+    assert "".join(streamed) == "Shrewdy: This is very important, sir.\n"
+    assert "Shrewdy: This is very important, sir." in outputs
     assert "*" not in "".join(streamed)
 
 
@@ -361,13 +361,13 @@ def test_think_toggle_switches_sticky_thinking_mode():
 
 
 def test_errors_are_reported_and_session_continues():
-    client = FakeClient([JarvisError("boom"), assistant("recovered")])
+    client = FakeClient([ShrewdyError("boom"), assistant("recovered")])
 
     code, outputs, errors = run_cli(client, ["bad", "good", "exit"])
 
     assert code == 0
     assert errors == ["Error: boom"]
-    assert "Jarvis: recovered" in outputs
+    assert "Shrewdy: recovered" in outputs
     assert len(client.calls) == 2
     assert [message["role"] for message in client.calls[1]["messages"]] == [
         "system",
@@ -447,7 +447,7 @@ def test_tool_call_is_executed_and_result_sent_back(monkeypatch):
         "status": "launched",
         "app": "chrome",
     }
-    assert "Jarvis: Chrome is up, sir." in outputs
+    assert "Shrewdy: Chrome is up, sir." in outputs
 
 
 def test_tool_errors_are_returned_as_tool_message(monkeypatch):
@@ -472,7 +472,7 @@ def test_tool_errors_are_returned_as_tool_message(monkeypatch):
     assert errors == []
     tool_message = client.calls[1]["messages"][-1]
     assert json.loads(tool_message["content"]) == {"error": "Unknown app 'nope'."}
-    assert "Jarvis: My apologies" in outputs[-1]
+    assert "Shrewdy: My apologies" in outputs[-1]
 
 
 def test_launch_game_skips_next_model_call_and_prints_signoff(monkeypatch):
@@ -510,7 +510,7 @@ def test_launch_game_skips_next_model_call_and_prints_signoff(monkeypatch):
     assert errors == []
     assert len(client.calls) == 1
     assert executed == [("launch_game", json.dumps({"game": "apex"}))]
-    assert f"Jarvis: {cli.GAME_SIGNOFF}" in outputs
+    assert f"Shrewdy: {cli.GAME_SIGNOFF}" in outputs
     assert len(input_prompts) == 1
 
 
@@ -534,7 +534,7 @@ def test_tool_loop_gets_final_answer_without_tools_after_max_rounds(monkeypatch)
     assert errors == []
     assert len(client.calls) == rounds + 1
     assert client.calls[-1]["tools"] is None
-    assert "Jarvis: Stopping now." in outputs
+    assert "Shrewdy: Stopping now." in outputs
 
 
 def test_tool_loop_errors_when_final_completion_has_no_text(monkeypatch):
@@ -556,7 +556,7 @@ def test_tool_loop_errors_when_final_completion_has_no_text(monkeypatch):
     assert code == 0
     assert len(errors) == 1
     assert "Tool call limit reached" in errors[0]
-    assert "Jarvis ready" in outputs[0]
+    assert "Shrewdy ready" in outputs[0]
     assert outputs[1:] == ["[tool: open_folder]"] * rounds
 
 
@@ -584,7 +584,7 @@ def test_malformed_tool_call_returns_error_tool_message(monkeypatch):
     assert json.loads(tool_message["content"]) == {
         "error": "Malformed tool call: missing function name."
     }
-    assert "Jarvis: Recovered." in outputs
+    assert "Shrewdy: Recovered." in outputs
 
 
 def test_help_mentions_think_mode(capsys):
@@ -596,9 +596,9 @@ def test_help_mentions_think_mode(capsys):
 
 
 def test_parse_args_uses_env_defaults(monkeypatch):
-    monkeypatch.setenv("JARVIS_BASE_URL", "http://127.0.0.1:9000")
-    monkeypatch.setenv("JARVIS_MODEL", "env-model")
-    monkeypatch.setenv("JARVIS_TIMEOUT", "15")
+    monkeypatch.setenv("SHREWDY_BASE_URL", "http://127.0.0.1:9000")
+    monkeypatch.setenv("SHREWDY_MODEL", "env-model")
+    monkeypatch.setenv("SHREWDY_TIMEOUT", "15")
 
     args = cli.parse_args([])
 
@@ -608,7 +608,7 @@ def test_parse_args_uses_env_defaults(monkeypatch):
 
 
 def test_parse_args_cli_flags_override_env(monkeypatch):
-    monkeypatch.setenv("JARVIS_BASE_URL", "http://127.0.0.1:9000")
+    monkeypatch.setenv("SHREWDY_BASE_URL", "http://127.0.0.1:9000")
 
     args = cli.parse_args(
         [
@@ -627,21 +627,21 @@ def test_parse_args_cli_flags_override_env(monkeypatch):
 
 
 def test_main_launches_cli(monkeypatch, capsys, tmp_path):
-    db_path = tmp_path / "jarvis.db"
-    monkeypatch.setenv("JARVIS_DB_PATH", str(db_path))
+    db_path = tmp_path / "shrewdy.db"
+    monkeypatch.setenv("SHREWDY_DB_PATH", str(db_path))
     monkeypatch.setattr("builtins.input", lambda _prompt: "exit")
     monkeypatch.setattr(cli, "_default_poller", lambda store: FakePoller(store))
 
     assert cli.main(["--model", "test-model"]) == 0
-    assert "Jarvis ready." in capsys.readouterr().out
+    assert "Shrewdy ready." in capsys.readouterr().out
     assert db_path.exists()
 
 
 def make_services(tmp_path):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
     fixed = datetime(2026, 12, 25, 15, 0, tzinfo=timezone.utc)
-    return JarvisServices.from_database(db, clock=lambda: fixed)
+    return ShrewdyServices.from_database(db, clock=lambda: fixed)
 
 
 def test_remember_fact_is_visible_in_next_turn_system_prompt(tmp_path):
@@ -666,8 +666,8 @@ def test_remember_fact_is_visible_in_next_turn_system_prompt(tmp_path):
 
     assert code == 0
     assert errors == []
-    assert "Jarvis: Noted, sir." in outputs
-    assert "Jarvis: Your favorite color is blue." in outputs
+    assert "Shrewdy: Noted, sir." in outputs
+    assert "Shrewdy: Your favorite color is blue." in outputs
     assert len(client.calls) == 3
     first_system_prompt = client.calls[0]["messages"][0]["content"]
     second_turn_system_prompt = client.calls[2]["messages"][0]["content"]
@@ -695,7 +695,7 @@ def test_set_reminder_tool_call_writes_to_database_through_cli(tmp_path):
 
     assert code == 0
     assert errors == []
-    assert "Jarvis: Reminder set for 16:00, sir." in outputs
+    assert "Shrewdy: Reminder set for 16:00, sir." in outputs
     pending = services.reminders.list_pending()
     assert len(pending) == 1
     assert pending[0].message == "stretch"
@@ -788,10 +788,10 @@ def test_tool_errors_for_storage_tools_are_returned_to_model(tmp_path):
 def test_bare_ampm_followup_after_clarification_saves_reminder(
     tmp_path, reply, expected_due
 ):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
     fixed = datetime(2026, 12, 28, 0, 0, tzinfo=timezone.utc)
-    services = JarvisServices.from_database(db, clock=lambda: fixed)
+    services = ShrewdyServices.from_database(db, clock=lambda: fixed)
     client = FakeClient(
         [
             tool_call(
@@ -824,10 +824,10 @@ def test_bare_ampm_followup_after_clarification_saves_reminder(
 
 
 def test_deterministic_bare_time_reminder_asks_am_pm_without_llm(tmp_path):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
     fixed = datetime(2026, 12, 28, 10, 0, tzinfo=timezone.utc)
-    services = JarvisServices.from_database(db, clock=lambda: fixed)
+    services = ShrewdyServices.from_database(db, clock=lambda: fixed)
     client = FakeClient([assistant("SHOULD NOT BE CALLED")])
 
     code, outputs, errors = run_cli(
@@ -858,10 +858,10 @@ def test_deterministic_bare_time_reminder_asks_am_pm_without_llm(tmp_path):
 def test_deterministic_bare_time_followup_saves_without_llm(
     tmp_path, reply, expected_due
 ):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
     fixed = datetime(2026, 12, 28, 0, 0, tzinfo=timezone.utc)
-    services = JarvisServices.from_database(db, clock=lambda: fixed)
+    services = ShrewdyServices.from_database(db, clock=lambda: fixed)
     client = FakeClient([])
 
     code, outputs, errors = run_cli(
@@ -883,21 +883,21 @@ def test_deterministic_bare_time_followup_saves_without_llm(
 
 
 def test_main_uses_persisted_cloud_backend_settings(monkeypatch, tmp_path):
-    db_path = tmp_path / "jarvis.db"
+    db_path = tmp_path / "shrewdy.db"
     db = Database(db_path)
     db.initialize()
     db.set_setting("backend_mode", "cloud")
     db.set_setting("api_base_url", "https://openrouter.ai/api/v1")
     db.set_setting("api_key", "sk-or-key")
     db.set_setting("api_model", "openai/gpt-4o-mini")
-    monkeypatch.setenv("JARVIS_DB_PATH", str(db_path))
+    monkeypatch.setenv("SHREWDY_DB_PATH", str(db_path))
     captured = {}
 
     class CapturingClient:
         def __init__(self, **kwargs):
             captured.update(kwargs)
 
-    monkeypatch.setattr(cli, "JarvisClient", CapturingClient)
+    monkeypatch.setattr(cli, "ShrewdyClient", CapturingClient)
     monkeypatch.setattr(cli, "run_cli", lambda *args, **kwargs: 0)
 
     assert (
@@ -925,15 +925,15 @@ def test_main_uses_persisted_cloud_backend_settings(monkeypatch, tmp_path):
 def test_main_uses_local_backend_by_default_and_keeps_cli_flags(
     monkeypatch, tmp_path
 ):
-    db_path = tmp_path / "jarvis.db"
-    monkeypatch.setenv("JARVIS_DB_PATH", str(db_path))
+    db_path = tmp_path / "shrewdy.db"
+    monkeypatch.setenv("SHREWDY_DB_PATH", str(db_path))
     captured = {}
 
     class CapturingClient:
         def __init__(self, **kwargs):
             captured.update(kwargs)
 
-    monkeypatch.setattr(cli, "JarvisClient", CapturingClient)
+    monkeypatch.setattr(cli, "ShrewdyClient", CapturingClient)
     monkeypatch.setattr(cli, "run_cli", lambda *args, **kwargs: 0)
 
     assert (

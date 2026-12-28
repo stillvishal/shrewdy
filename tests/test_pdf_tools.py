@@ -3,9 +3,9 @@ import json
 import pymupdf
 import pytest
 
-from jarvis.tools import registry
-from jarvis.tools.desktop import ToolError
-from jarvis.tools.pdf import create_pdf, read_pdf_notes
+from shrewdy.tools import registry
+from shrewdy.tools.desktop import ToolError
+from shrewdy.tools.pdf import create_pdf, read_pdf_notes
 
 
 def test_create_pdf_writes_file_and_read_pdf_extracts_text(tmp_path):

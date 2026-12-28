@@ -3,10 +3,10 @@ from collections import deque
 
 import pytest
 
-import jarvis.desktop as desktop
-from jarvis.cli import run_turn
-from jarvis.client import JarvisClient, JarvisError
-from jarvis.tools import desktop as desktop_tools
+import shrewdy.desktop as desktop
+from shrewdy.cli import run_turn
+from shrewdy.client import ShrewdyClient, ShrewdyError
+from shrewdy.tools import desktop as desktop_tools
 
 
 class FakeResponse:
@@ -75,7 +75,7 @@ def assistant_tool_call(name, arguments, call_id="call_1", *, raw_arguments=None
 
 def make_client(payloads):
     session = FakeSession(payloads)
-    return JarvisClient(session=session), session
+    return ShrewdyClient(session=session), session
 
 
 def test_single_tool_call_then_final_text_reply(monkeypatch):
@@ -185,7 +185,7 @@ def test_max_steps_cap_prevents_infinite_tool_loops(monkeypatch):
     ]
     client, session = make_client(payloads)
 
-    with pytest.raises(JarvisError, match="Tool call limit reached"):
+    with pytest.raises(ShrewdyError, match="Tool call limit reached"):
         run_turn(client, [], "loop forever", max_steps=2)
 
     # Two tool-selection steps plus one final tool-less completion.

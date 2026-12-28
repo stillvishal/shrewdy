@@ -1,6 +1,6 @@
 import pytest
 
-from jarvis.thinking import (
+from shrewdy.thinking import (
     normalize_think_mode,
     resolve_enable_thinking,
     should_enable_thinking,

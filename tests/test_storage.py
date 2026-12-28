@@ -2,11 +2,11 @@ import sqlite3
 
 import pytest
 
-from jarvis.storage import SCHEMA_VERSION, Database
+from shrewdy.storage import SCHEMA_VERSION, Database
 
 
 def test_initialize_creates_schema_and_is_idempotent(tmp_path):
-    db = Database(tmp_path / "nested" / "jarvis.db")
+    db = Database(tmp_path / "nested" / "shrewdy.db")
     db.initialize()
     db.initialize()
 
@@ -26,7 +26,7 @@ def test_initialize_creates_schema_and_is_idempotent(tmp_path):
 
 
 def test_reopening_database_preserves_rows(tmp_path):
-    path = tmp_path / "jarvis.db"
+    path = tmp_path / "shrewdy.db"
     db = Database(path)
     db.initialize()
     with db.transaction() as connection:
@@ -44,7 +44,7 @@ def test_reopening_database_preserves_rows(tmp_path):
 
 
 def test_transaction_rolls_back_on_error(tmp_path):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
 
     with pytest.raises(RuntimeError, match="abort"):
@@ -61,7 +61,7 @@ def test_transaction_rolls_back_on_error(tmp_path):
 
 
 def test_reminder_status_constraint_rejects_unknown_status(tmp_path):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
 
     with pytest.raises(sqlite3.IntegrityError):
@@ -76,7 +76,7 @@ def test_reminder_status_constraint_rejects_unknown_status(tmp_path):
 
 
 def test_initialize_rejects_newer_schema_version(tmp_path):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
     with db.transaction() as connection:
         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")

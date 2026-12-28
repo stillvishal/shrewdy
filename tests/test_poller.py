@@ -1,6 +1,6 @@
 import pytest
 
-from jarvis.poller import BackgroundReminderPoller
+from shrewdy.poller import BackgroundReminderPoller
 
 
 class RecordingWorker:
@@ -77,7 +77,7 @@ def test_background_poller_runs_worker_on_daemon_thread_and_stops():
     assert len(threads) == 1
     assert threads[0].started is True
     assert threads[0].daemon is True
-    assert threads[0].name == "jarvis-reminder-poller"
+    assert threads[0].name == "shrewdy-reminder-poller"
     assert events[0].waits == [2.5]
 
     with pytest.raises(RuntimeError, match="already running"):

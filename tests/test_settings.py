@@ -6,20 +6,20 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-import jarvis.voice.loop as voice_loop
-from jarvis.api import server
-from jarvis.cli import run_turn
-from jarvis.prompt import build_messages, build_system_prompt
-from jarvis.services import JarvisServices
-from jarvis.settings import SettingsStore
-from jarvis.storage import (
+import shrewdy.voice.loop as voice_loop
+from shrewdy.api import server
+from shrewdy.cli import run_turn
+from shrewdy.prompt import build_messages, build_system_prompt
+from shrewdy.services import ShrewdyServices
+from shrewdy.settings import SettingsStore
+from shrewdy.storage import (
     DEFAULT_SETTINGS,
     Database,
     get_all_settings,
     get_setting,
     set_setting,
 )
-from jarvis.voice.wakeword import WakeWordDetector
+from shrewdy.voice.wakeword import WakeWordDetector
 
 
 class FakeChatClient:
@@ -72,13 +72,13 @@ class FakeActiveLoop:
 
 
 def make_services(tmp_path):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
-    return db, JarvisServices.from_database(db)
+    return db, ShrewdyServices.from_database(db)
 
 
 def test_settings_table_seeds_defaults_and_persists_updates(tmp_path):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
 
     assert db.get_all_settings() == DEFAULT_SETTINGS
@@ -87,26 +87,26 @@ def test_settings_table_seeds_defaults_and_persists_updates(tmp_path):
     assert db.get_setting("assistant_name") == "Friday"
     assert db.get_setting("missing", "fallback") == "fallback"
 
-    reopened = Database(tmp_path / "jarvis.db")
+    reopened = Database(tmp_path / "shrewdy.db")
     reopened.initialize()
     assert reopened.get_setting("assistant_name") == "Friday"
 
     with reopened.transaction() as connection:
         connection.execute("DELETE FROM settings WHERE key = 'wake_word_model'")
     reopened.initialize()
-    assert reopened.get_setting("wake_word_model") == "hey_jarvis"
+    assert reopened.get_setting("wake_word_model") == "hey_shrewdy"
     assert reopened.get_setting("assistant_name") == "Friday"
 
 
-def test_module_setting_helpers_read_and_write_jarvis_db(tmp_path, monkeypatch):
-    path = tmp_path / "jarvis.db"
-    monkeypatch.setenv("JARVIS_DB_PATH", str(path))
+def test_module_setting_helpers_read_and_write_shrewdy_db(tmp_path, monkeypatch):
+    path = tmp_path / "shrewdy.db"
+    monkeypatch.setenv("SHREWDY_DB_PATH", str(path))
 
-    assert get_setting("assistant_name") == "Jarvis"
+    assert get_setting("assistant_name") == "Shrewdy"
     set_setting("wake_word_threshold", "0.75")
 
     assert get_setting("wake_word_threshold") == "0.75"
-    assert get_all_settings()["assistant_name"] == "Jarvis"
+    assert get_all_settings()["assistant_name"] == "Shrewdy"
     assert get_all_settings()["wake_word_threshold"] == "0.75"
 
 
@@ -115,8 +115,8 @@ def test_settings_store_reads_typed_values(tmp_path):
     store = services.settings
     assert isinstance(store, SettingsStore)
 
-    assert store.assistant_name() == "Jarvis"
-    assert store.wake_word_model() == "hey_jarvis"
+    assert store.assistant_name() == "Shrewdy"
+    assert store.wake_word_model() == "hey_shrewdy"
     assert store.wake_word_threshold() == pytest.approx(0.5)
 
     store.set_setting("assistant_name", "  Friday  ")
@@ -155,8 +155,8 @@ def test_settings_api_get_and_valid_post(tmp_path):
 
     assert initial.status_code == 200
     initial_json = initial.json()
-    assert initial_json["assistant_name"] == "Jarvis"
-    assert initial_json["wake_word_model"] == "hey_jarvis"
+    assert initial_json["assistant_name"] == "Shrewdy"
+    assert initial_json["wake_word_model"] == "hey_shrewdy"
     assert initial_json["wake_word_threshold"] == 0.5
     assert initial_json["model_path"] == ""
     assert initial_json["llama_server_path"] == ""
@@ -210,8 +210,8 @@ def test_settings_api_rejects_invalid_values_and_missing_onnx(tmp_path):
     assert high_threshold.status_code == 422
     assert missing_model.status_code == 422
     defaults_json = still_defaults.json()
-    assert defaults_json["assistant_name"] == "Jarvis"
-    assert defaults_json["wake_word_model"] == "hey_jarvis"
+    assert defaults_json["assistant_name"] == "Shrewdy"
+    assert defaults_json["wake_word_model"] == "hey_shrewdy"
     assert defaults_json["wake_word_threshold"] == 0.5
     assert defaults_json["model_path"] == ""
     assert defaults_json["llama_server_path"] == ""
@@ -276,12 +276,12 @@ def test_settings_api_reloads_active_voice_listener_and_survives_error(tmp_path)
     with TestClient(app) as client:
         assert client.post("/voice/toggle").json()["active"] is True
         result = client.post(
-            "/api/settings", json={"wake_word_model": "hey_jarvis"}
+            "/api/settings", json={"wake_word_model": "hey_shrewdy"}
         )
         status = client.get("/voice/status").json()
 
     assert result.status_code == 200
-    assert result.json()["wake_word_model"] == "hey_jarvis"
+    assert result.json()["wake_word_model"] == "hey_shrewdy"
     assert status["active"] is False
     assert "wake model unavailable" in status["error"]
 
@@ -290,7 +290,7 @@ def test_system_prompt_uses_custom_assistant_name_each_turn(tmp_path):
     prompt = build_system_prompt(datetime(2026, 12, 25, 12, 0), assistant_name="Friday")
     assert "You are Friday," in prompt
     assert "Stay in character as Friday" in prompt
-    assert "You are Jarvis" not in prompt
+    assert "You are Shrewdy" not in prompt
 
     messages = build_messages(
         [], "hello", now=datetime(2026, 12, 25, 12, 0), assistant_name="Ada"
@@ -323,7 +323,7 @@ def test_voice_loop_build_reads_wake_word_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "create_voice_loop", fake_create_voice_loop)
     app = server.create_app(client=object(), services=services)
 
-    loop = app.state.jarvis._build_voice_loop()
+    loop = app.state.shrewdy._build_voice_loop()
 
     assert loop is not None
     assert captured["wake_word"] == "hey_mycroft"
@@ -361,7 +361,7 @@ def test_create_voice_loop_reads_settings_for_detector(monkeypatch):
 
 class FakeWakeModel:
     def __init__(self):
-        self.predictions = [{"hey_jarvis": 0.9}, {"hey_mycroft": 0.9}]
+        self.predictions = [{"hey_shrewdy": 0.9}, {"hey_mycroft": 0.9}]
 
     def predict(self, chunk):
         return self.predictions.pop(0)
@@ -386,11 +386,11 @@ def test_wakeword_detector_reads_settings_and_reloads_cleanly(tmp_path):
     assert detector.is_wake(np.zeros(1280, dtype=np.int16)) is True
     assert loaded == ["hey_mycroft"]
 
-    detector.reload("hey_jarvis", threshold=0.95)
-    assert detector.wake_phrase == "hey_jarvis"
+    detector.reload("hey_shrewdy", threshold=0.95)
+    assert detector.wake_phrase == "hey_shrewdy"
     assert detector.threshold == pytest.approx(0.95)
     assert detector.is_wake(np.zeros(1280, dtype=np.int16)) is False
-    assert loaded == ["hey_mycroft", "hey_jarvis"]
+    assert loaded == ["hey_mycroft", "hey_shrewdy"]
 
 
 def test_wakeword_detector_supports_custom_onnx_path(tmp_path, monkeypatch):
@@ -424,7 +424,7 @@ def test_wakeword_detector_supports_custom_onnx_path(tmp_path, monkeypatch):
 
 
 def test_settings_new_defaults_seed_only_when_missing(tmp_path):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
 
     defaults = db.get_all_settings()
@@ -487,9 +487,9 @@ def test_settings_api_validates_model_and_llama_paths(tmp_path):
 
 
 def test_model_path_resolution_prefers_db_setting_over_env(tmp_path, monkeypatch):
-    import jarvis.desktop as desktop
+    import shrewdy.desktop as desktop
 
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
     db_gguf = tmp_path / "from-db.gguf"
     db_gguf.write_bytes(b"gguf")
@@ -500,8 +500,8 @@ def test_model_path_resolution_prefers_db_setting_over_env(tmp_path, monkeypatch
     llama_exe.write_bytes(b"exe")
     db.set_setting("llama_server_path", str(llama_exe))
 
-    monkeypatch.setenv("JARVIS_DB_PATH", str(tmp_path / "jarvis.db"))
-    monkeypatch.setenv("JARVIS_MODEL_PATH", str(env_gguf))
+    monkeypatch.setenv("SHREWDY_DB_PATH", str(tmp_path / "shrewdy.db"))
+    monkeypatch.setenv("SHREWDY_MODEL_PATH", str(env_gguf))
     monkeypatch.setattr(desktop, "is_port_listening", lambda: False)
     spawned = []
 
@@ -529,17 +529,17 @@ def test_model_path_resolution_prefers_db_setting_over_env(tmp_path, monkeypatch
 
 
 def test_model_path_falls_back_to_env_when_db_setting_empty(tmp_path, monkeypatch):
-    import jarvis.desktop as desktop
+    import shrewdy.desktop as desktop
 
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
     env_gguf = tmp_path / "from-env.gguf"
     env_gguf.write_bytes(b"gguf")
     fake_llama = tmp_path / "llama"
     fake_llama.write_bytes(b"bin")
 
-    monkeypatch.setenv("JARVIS_DB_PATH", str(tmp_path / "jarvis.db"))
-    monkeypatch.setenv("JARVIS_MODEL_PATH", str(env_gguf))
+    monkeypatch.setenv("SHREWDY_DB_PATH", str(tmp_path / "shrewdy.db"))
+    monkeypatch.setenv("SHREWDY_MODEL_PATH", str(env_gguf))
     monkeypatch.setattr(desktop, "is_port_listening", lambda: False)
     monkeypatch.setattr(
         desktop.shutil,
@@ -654,7 +654,7 @@ def test_settings_avatar_and_icon_fields_persist_via_api(tmp_path):
 
 
 def test_avatar_auto_detection_and_photo_single_fallback(tmp_path):
-    from jarvis.settings import resolve_avatar_asset
+    from shrewdy.settings import resolve_avatar_asset
 
     avatar_dir = tmp_path / "avatars"
     avatar_dir.mkdir()
@@ -780,7 +780,7 @@ def test_custom_asset_endpoints_serve_valid_files_and_reject_unsafe_ones(
 
 
 def test_backend_settings_default_to_local_and_persist_masked_key(tmp_path):
-    from jarvis.settings import API_KEY_MASK, is_masked_api_key
+    from shrewdy.settings import API_KEY_MASK, is_masked_api_key
 
 
     db, services = make_services(tmp_path)
@@ -811,7 +811,7 @@ def test_backend_settings_default_to_local_and_persist_masked_key(tmp_path):
     assert "sk-secret-123" not in str(payload)
     assert payload["api_model"] == "gpt-4o-mini"
 
-    reopened = Database(tmp_path / "jarvis.db")
+    reopened = Database(tmp_path / "shrewdy.db")
     reopened.initialize()
     reloaded = SettingsStore(reopened)
     assert reloaded.backend_mode() == "cloud"
@@ -917,7 +917,7 @@ def test_settings_api_rejects_invalid_backend_mode_and_base_url(tmp_path):
 
 
 def test_maybe_start_llama_server_skips_cloud_mode(tmp_path, monkeypatch):
-    import jarvis.desktop as desktop
+    import shrewdy.desktop as desktop
 
     log_file = tmp_path / "gui.log"
     calls = []

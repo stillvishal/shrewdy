@@ -3,7 +3,7 @@ import json
 import pytest
 import requests
 
-from jarvis.client import JarvisClient, JarvisError, resolve_backend_config
+from shrewdy.client import ShrewdyClient, ShrewdyError, resolve_backend_config
 
 
 class FakeResponse:
@@ -68,7 +68,7 @@ def ok_response(content="Evening, sir."):
 
 
 def test_default_base_url_uses_ipv4_loopback():
-    client = JarvisClient(session=FakeSession(ok_response()))
+    client = ShrewdyClient(session=FakeSession(ok_response()))
 
     assert client.base_url == "http://127.0.0.1:9931"
     assert client.chat_url == "http://127.0.0.1:9931/v1/chat/completions"
@@ -76,14 +76,14 @@ def test_default_base_url_uses_ipv4_loopback():
 
 def test_chat_posts_messages_and_returns_assistant_content():
     session = FakeSession(ok_response("Evening, sir."))
-    client = JarvisClient(
+    client = ShrewdyClient(
         base_url="http://127.0.0.1:9931/",
         model="test-model",
         timeout=12,
         session=session,
     )
     messages = [
-        {"role": "system", "content": "You are Jarvis."},
+        {"role": "system", "content": "You are Shrewdy."},
         {"role": "user", "content": "Hello"},
     ]
 
@@ -106,7 +106,7 @@ def test_chat_posts_messages_and_returns_assistant_content():
 
 def test_complete_defaults_to_disabling_thinking():
     session = FakeSession(ok_response("Hello"))
-    client = JarvisClient(session=session)
+    client = ShrewdyClient(session=session)
 
     client.complete([{"role": "user", "content": "Hello"}])
 
@@ -117,7 +117,7 @@ def test_complete_defaults_to_disabling_thinking():
 
 def test_complete_can_enable_thinking():
     session = FakeSession(ok_response("Thinking..."))
-    client = JarvisClient(session=session)
+    client = ShrewdyClient(session=session)
 
     client.complete(
         [{"role": "user", "content": "Explain attention"}], enable_thinking=True
@@ -130,25 +130,25 @@ def test_complete_can_enable_thinking():
 
 def test_chat_wraps_connection_errors():
     session = FakeSession(exception=requests.ConnectionError("connection refused"))
-    client = JarvisClient(base_url="http://127.0.0.1:9931", session=session)
+    client = ShrewdyClient(base_url="http://127.0.0.1:9931", session=session)
 
-    with pytest.raises(JarvisError, match="llama-server"):
+    with pytest.raises(ShrewdyError, match="llama-server"):
         client.chat([{"role": "user", "content": "Hello"}])
 
 
 def test_chat_wraps_http_errors():
     response = FakeResponse(http_error=requests.HTTPError("500 Server Error"))
-    client = JarvisClient(session=FakeSession(response))
+    client = ShrewdyClient(session=FakeSession(response))
 
-    with pytest.raises(JarvisError, match="llama-server"):
+    with pytest.raises(ShrewdyError, match="llama-server"):
         client.chat([{"role": "user", "content": "Hello"}])
 
 
 def test_chat_rejects_invalid_json():
     response = FakeResponse(json_error=ValueError("not json"))
-    client = JarvisClient(session=FakeSession(response))
+    client = ShrewdyClient(session=FakeSession(response))
 
-    with pytest.raises(JarvisError, match="JSON"):
+    with pytest.raises(ShrewdyError, match="JSON"):
         client.chat([{"role": "user", "content": "Hello"}])
 
 
@@ -162,9 +162,9 @@ def test_chat_rejects_invalid_json():
     ],
 )
 def test_chat_rejects_unexpected_response_shapes(payload):
-    client = JarvisClient(session=FakeSession(FakeResponse(payload)))
+    client = ShrewdyClient(session=FakeSession(FakeResponse(payload)))
 
-    with pytest.raises(JarvisError):
+    with pytest.raises(ShrewdyError):
         client.chat([{"role": "user", "content": "Hello"}])
 
 
@@ -182,7 +182,7 @@ def test_complete_sends_tools_and_returns_tool_calls():
         ]
     }
     session = FakeSession(FakeResponse(payload))
-    client = JarvisClient(session=session)
+    client = ShrewdyClient(session=session)
     tools = [
         {
             "type": "function",
@@ -211,7 +211,7 @@ def test_complete_sends_tools_and_returns_tool_calls():
 
 def test_complete_omits_tools_when_not_provided():
     session = FakeSession(ok_response("hi"))
-    client = JarvisClient(session=session)
+    client = ShrewdyClient(session=session)
 
     client.complete([{"role": "user", "content": "hi"}])
 
@@ -231,9 +231,9 @@ def test_complete_rejects_malformed_tool_calls_field(tool_calls):
             }
         ]
     }
-    client = JarvisClient(session=FakeSession(FakeResponse(payload)))
+    client = ShrewdyClient(session=FakeSession(FakeResponse(payload)))
 
-    with pytest.raises(JarvisError, match="tool_calls"):
+    with pytest.raises(ShrewdyError, match="tool_calls"):
         client.complete([{"role": "user", "content": "hi"}])
 
 
@@ -249,7 +249,7 @@ def test_complete_passes_tool_call_items_to_caller():
             }
         ]
     }
-    client = JarvisClient(session=FakeSession(FakeResponse(payload)))
+    client = ShrewdyClient(session=FakeSession(FakeResponse(payload)))
 
     message = client.complete([{"role": "user", "content": "hi"}])
 
@@ -268,7 +268,7 @@ def test_stream_complete_parses_sse_and_calls_token_callback():
     ]
     response = FakeStreamResponse(lines)
     session = FakeSession(response)
-    client = JarvisClient(session=session)
+    client = ShrewdyClient(session=session)
     chunks = []
 
     message = client.stream_complete(
@@ -295,7 +295,7 @@ def test_complete_with_stream_true_returns_text_without_callback():
         b"data: [DONE]",
     ]
     session = FakeSession(FakeStreamResponse(lines))
-    client = JarvisClient(session=session)
+    client = ShrewdyClient(session=session)
 
     message = client.complete(
         [{"role": "user", "content": "Hello"}], stream=True
@@ -347,7 +347,7 @@ def test_stream_complete_buffers_split_tool_call_deltas():
         b"data: [DONE]",
     ]
     session = FakeSession(FakeStreamResponse(lines))
-    client = JarvisClient(session=session)
+    client = ShrewdyClient(session=session)
     chunks = []
 
     message = client.stream_complete(
@@ -378,9 +378,9 @@ def test_stream_complete_buffers_split_tool_call_deltas():
 
 def test_stream_complete_rejects_malformed_sse_json():
     session = FakeSession(FakeStreamResponse([b"data: not-json"]))
-    client = JarvisClient(session=session)
+    client = ShrewdyClient(session=session)
 
-    with pytest.raises(JarvisError, match="streaming"):
+    with pytest.raises(ShrewdyError, match="streaming"):
         client.stream_complete([{"role": "user", "content": "hi"}])
 
 
@@ -410,7 +410,7 @@ def test_stream_complete_captures_timings_and_usage_from_final_chunk():
         b"data: [DONE]",
     ]
     session = FakeSession(FakeStreamResponse(lines))
-    client = JarvisClient(session=session)
+    client = ShrewdyClient(session=session)
 
     message = client.stream_complete([{"role": "user", "content": "Hi"}])
 
@@ -429,7 +429,7 @@ def test_complete_captures_timings_and_usage_from_non_stream_response():
         "timings": timings,
         "usage": {"completion_tokens": 48},
     }
-    client = JarvisClient(session=FakeSession(FakeResponse(payload)))
+    client = ShrewdyClient(session=FakeSession(FakeResponse(payload)))
 
     message = client.complete(
         [{"role": "user", "content": "Hi"}], enable_thinking=True
@@ -446,7 +446,7 @@ def test_complete_resets_stale_timings_between_requests():
         "timings": {"predicted_n": 5, "predicted_per_second": 10.0},
     }
     session = FakeSession(FakeResponse(timed_payload))
-    client = JarvisClient(session=session)
+    client = ShrewdyClient(session=session)
     client.complete([{"role": "user", "content": "One"}])
     assert client.last_timings is not None
 
@@ -467,7 +467,7 @@ def make_cloud_client(session=None, **overrides):
         "session": session or FakeSession(ok_response("Cloud reply.")),
     }
     kwargs.update(overrides)
-    return JarvisClient(**kwargs)
+    return ShrewdyClient(**kwargs)
 
 
 def test_cloud_client_uses_openai_compatible_url_and_bearer_auth():
@@ -640,7 +640,7 @@ def test_cloud_client_records_usage_without_llama_timings():
 def test_cloud_client_requires_configured_endpoint_fields(overrides, fragment):
     client = make_cloud_client(**overrides)
 
-    with pytest.raises(JarvisError, match=fragment):
+    with pytest.raises(ShrewdyError, match=fragment):
         client.complete([{"role": "user", "content": "Hi"}])
 
 
@@ -648,7 +648,7 @@ def test_cloud_client_connection_errors_mention_cloud_api():
     session = FakeSession(exception=requests.ConnectionError("offline"))
     client = make_cloud_client(session)
 
-    with pytest.raises(JarvisError, match="Cloud API"):
+    with pytest.raises(ShrewdyError, match="Cloud API"):
         client.complete([{"role": "user", "content": "Hi"}])
 
 

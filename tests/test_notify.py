@@ -4,8 +4,8 @@ import types
 
 import pytest
 
-from jarvis import notify
-from jarvis.notify import (
+from shrewdy import notify
+from shrewdy.notify import (
     ConsoleNotifier,
     NotificationError,
     TerminalReminderNotifier,
@@ -18,9 +18,9 @@ def test_windows_toast_notifier_calls_injected_function():
     calls = []
     notifier = WindowsToastNotifier(lambda title, message: calls.append((title, message)))
 
-    notifier.notify("Jarvis reminder", "Stretch")
+    notifier.notify("Shrewdy reminder", "Stretch")
 
-    assert calls == [("Jarvis reminder", "Stretch")]
+    assert calls == [("Shrewdy reminder", "Stretch")]
 
 
 def test_windows_toast_notifier_wraps_failures():
@@ -38,9 +38,9 @@ def test_windows_toast_notifier_imports_win11toast_lazily(monkeypatch):
     )
     monkeypatch.setitem(sys.modules, "win11toast", fake_module)
 
-    WindowsToastNotifier().notify("Jarvis reminder", "Stretch")
+    WindowsToastNotifier().notify("Shrewdy reminder", "Stretch")
 
-    assert calls == [("Jarvis reminder", "Stretch")]
+    assert calls == [("Shrewdy reminder", "Stretch")]
 
 
 def test_windows_toast_notifier_reports_missing_dependency(monkeypatch):
@@ -53,9 +53,9 @@ def test_windows_toast_notifier_reports_missing_dependency(monkeypatch):
 def test_console_notifier_writes_to_injected_stream():
     stream = io.StringIO()
 
-    ConsoleNotifier(stream).notify("Jarvis reminder", "Stretch")
+    ConsoleNotifier(stream).notify("Shrewdy reminder", "Stretch")
 
-    assert stream.getvalue() == "[Jarvis reminder] Stretch\n"
+    assert stream.getvalue() == "[Shrewdy reminder] Stretch\n"
 
 
 def test_terminal_reminder_notifier_prints_bell_and_flushes():
@@ -69,10 +69,10 @@ def test_terminal_reminder_notifier_prints_bell_and_flushes():
             calls.append(("flush", None))
 
     stream = RecordingStream()
-    TerminalReminderNotifier(stream).notify("Jarvis reminder", "Stretch")
+    TerminalReminderNotifier(stream).notify("Shrewdy reminder", "Stretch")
 
     text = "".join(value for kind, value in calls if kind == "write")
-    assert "Jarvis reminder" in text
+    assert "Shrewdy reminder" in text
     assert "Stretch" in text
     assert "\a" in text
     assert calls[-1] == ("flush", None)

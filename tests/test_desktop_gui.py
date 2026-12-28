@@ -1,8 +1,8 @@
 from pathlib import Path
 
-import jarvis.desktop as desktop
+import shrewdy.desktop as desktop
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "start-jarvis-gui.bat"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "start-shrewdy-gui.bat"
 
 
 class FakeResponse:
@@ -96,7 +96,7 @@ def test_desktop_main_stops_server_when_window_or_wait_fails(
     monkeypatch, tmp_path
 ):
     events = []
-    log_file = tmp_path / "jarvis-gui.log"
+    log_file = tmp_path / "shrewdy-gui.log"
 
     class FakeServer:
         should_exit = False
@@ -159,7 +159,7 @@ def test_start_server_passes_app_object_to_uvicorn_config(
 
     server, thread, url = desktop.start_server(
         host="127.0.0.1",
-        log_path=tmp_path / "jarvis-gui.log",
+        log_path=tmp_path / "shrewdy-gui.log",
     )
 
     assert url == "http://127.0.0.1:9123"
@@ -178,7 +178,7 @@ def test_start_server_passes_app_object_to_uvicorn_config(
 def test_start_server_default_app_is_imported_object_not_string(
     monkeypatch, tmp_path
 ):
-    import jarvis.api.server as api_server
+    import shrewdy.api.server as api_server
 
     captured = []
 
@@ -202,7 +202,7 @@ def test_start_server_default_app_is_imported_object_not_string(
     monkeypatch.setattr(desktop.uvicorn, "Server", FakeServer)
     monkeypatch.setattr(desktop.threading, "Thread", FakeThread)
 
-    desktop.start_server(log_path=tmp_path / "jarvis-gui.log")
+    desktop.start_server(log_path=tmp_path / "shrewdy-gui.log")
 
     assert captured == [api_server.app]
     assert isinstance(captured[0], object)
@@ -210,7 +210,7 @@ def test_start_server_default_app_is_imported_object_not_string(
 
 
 def test_run_server_logs_background_thread_exceptions(tmp_path):
-    log_file = tmp_path / "jarvis-gui.log"
+    log_file = tmp_path / "shrewdy-gui.log"
 
     class BrokenServer:
         def run(self):
@@ -224,7 +224,7 @@ def test_run_server_logs_background_thread_exceptions(tmp_path):
 
 
 def test_run_server_logs_system_exit_startup_failures(tmp_path):
-    log_file = tmp_path / "jarvis-gui.log"
+    log_file = tmp_path / "shrewdy-gui.log"
 
     class ExitingServer:
         def run(self):
@@ -240,7 +240,7 @@ def test_run_server_logs_system_exit_startup_failures(tmp_path):
 def test_configure_streams_redirects_missing_stdout_to_log_file(
     monkeypatch, tmp_path
 ):
-    log_file = tmp_path / "jarvis-gui.log"
+    log_file = tmp_path / "shrewdy-gui.log"
     original_stdout = desktop.sys.stdout
     monkeypatch.setattr(desktop.sys, "stdout", None)
 
@@ -272,28 +272,33 @@ def test_gui_launcher_script_uses_dedicated_env_and_launches_desktop_py():
     assert data.endswith(b"\r\n")
     assert b"\n" not in data.replace(b"\r\n", b"")
     assert (
-        r'set "JARVIS_PYTHON=%USERPROFILE%\.jarvis-venv-win\Scripts\pythonw.exe"'
+        r'set "SHREWDY_PYTHON=%USERPROFILE%\.shrewdy-venv-win\Scripts\pythonw.exe"'
         in script
     )
-    assert r"%USERPROFILE%\.jarvis-venv-win" in script
+    assert r"%USERPROFILE%\.shrewdy-venv-win" in script
+    assert (
+        r'if not exist "%SHREWDY_PYTHON%" set '
+        r'"SHREWDY_PYTHON=%USERPROFILE%\.jarvis-venv-win\Scripts\pythonw.exe"'
+        in script
+    )
     assert r"C:\Users\Vishal" not in script
-    assert '"%JARVIS_PYTHON%" jarvis\\desktop.py' in script
+    assert '"%SHREWDY_PYTHON%" shrewdy\\desktop.py' in script
     assert "python.exe" not in script
     assert 'pushd "%~dp0.."' in script
     assert "popd" in script
     assert "llama serve" in script
-    assert "llama serve -m %JARVIS_MODEL_PATH%" in script
+    assert "llama serve -m %SHREWDY_MODEL_PATH%" in script
     assert "D:\\torrent" not in script
-    assert "if not defined JARVIS_MODEL_PATH" in script
-    assert "JARVIS_MODEL_PATH is not set" in script
+    assert "if not defined SHREWDY_MODEL_PATH" in script
+    assert "SHREWDY_MODEL_PATH is not set" in script
     assert "-ngl 99 -fa on -c 8192" in script
     assert "--reasoning off" not in script
     assert "-WindowStyle Hidden" in script
-    assert "JARVIS_GUI_HIDDEN" in script
+    assert "SHREWDY_GUI_HIDDEN" in script
 
 
 def test_window_title_defaults_and_reflects_custom_assistant_name(monkeypatch):
-    assert desktop.get_window_title({}) == "Jarvis"
+    assert desktop.get_window_title({}) == "Shrewdy"
     assert desktop.get_window_title({"assistant_name": "  Friday  "}) == "Friday"
     monkeypatch.setattr(
         desktop,
@@ -345,23 +350,28 @@ def test_launch_window_uses_configured_title_and_bridge_updates_it(monkeypatch):
 
 def test_packaging_scripts_expose_branding_and_icon_hooks():
     root = Path(__file__).resolve().parents[1]
-    spec = (root / "packaging" / "Jarvis.spec").read_text(encoding="utf-8")
+    spec = (root / "packaging" / "Shrewdy.spec").read_text(encoding="utf-8")
     iss = (root / "packaging" / "installer.iss").read_text(encoding="utf-8")
     build = (root / "scripts" / "build-windows.bat").read_text(
         encoding="utf-8"
     )
 
-    assert 'APP_NAME = os.environ.get("JARVIS_APP_NAME", "Jarvis")' in spec
+    assert 'APP_NAME = os.environ.get("SHREWDY_APP_NAME", "Shrewdy")' in spec
     assert "ICON_PATH" in spec and "icon=ICON_PATH" in spec
-    assert 'jarvis.ico' in spec
-    assert '#define MyAppName "Jarvis"' in iss
-    assert '#define OutputBaseFilename "JarvisSetup"' in iss
-    assert '#define MyAppExeName "Jarvis.exe"' in iss
+    assert 'shrewdy.ico' in spec
+    assert '#define MyAppName "Shrewdy"' in iss
+    assert '#define OutputBaseFilename "ShrewdySetup"' in iss
+    assert '#define MyAppExeName "Shrewdy.exe"' in iss
     assert "OutputBaseFilename={#OutputBaseFilename}" in iss
-    assert 'set "APP_NAME=Jarvis"' in build
-    assert 'set "OUTPUT_BASE_FILENAME=JarvisSetup"' in build
-    assert 'set "MY_APP_EXE_NAME=Jarvis.exe"' in build
-    assert "JARVIS_APP_NAME" in build
+    assert 'set "APP_NAME=Shrewdy"' in build
+    assert 'set "OUTPUT_BASE_FILENAME=ShrewdySetup"' in build
+    assert 'set "MY_APP_EXE_NAME=Shrewdy.exe"' in build
+    assert "SHREWDY_APP_NAME" in build
+    assert (
+        r'if not exist "%SHREWDY_PYTHON%" set '
+        r'"SHREWDY_PYTHON=%USERPROFILE%\.jarvis-venv-win\Scripts\python.exe"'
+        in build
+    )
 
 
 def test_launch_window_passes_configured_icon_to_start(monkeypatch, tmp_path):
@@ -396,7 +406,7 @@ def test_launch_window_passes_configured_icon_to_start(monkeypatch, tmp_path):
 def test_window_icon_falls_back_to_packaged_icon(monkeypatch, tmp_path):
     packaging = tmp_path / "packaging"
     packaging.mkdir()
-    packaged_icon = packaging / "jarvis.ico"
+    packaged_icon = packaging / "shrewdy.ico"
     packaged_icon.write_bytes(b"ico")
     monkeypatch.setattr(desktop, "PROJECT_ROOT", tmp_path)
 
@@ -413,7 +423,7 @@ def test_desktop_main_skips_llama_lifecycle_in_cloud_mode(
     monkeypatch, tmp_path
 ):
     events = []
-    log_file = tmp_path / "jarvis-gui.log"
+    log_file = tmp_path / "shrewdy-gui.log"
 
     class FakeServer:
         should_exit = False

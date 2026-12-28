@@ -1,11 +1,11 @@
 import pytest
 
-from jarvis.rag import EMBEDDING_DIM, RAGError, RAGStore, chunk_text, embed_text
-from jarvis.storage import Database
+from shrewdy.rag import EMBEDDING_DIM, RAGError, RAGStore, chunk_text, embed_text
+from shrewdy.storage import Database
 
 
 def make_store(tmp_path):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     return db, RAGStore(db)
 
 
@@ -159,10 +159,10 @@ def test_rag_validation_errors(tmp_path):
 
 
 def test_rag_store_accepts_db_path_and_module_level_helpers(tmp_path):
-    from jarvis.rag import index_document, index_summary, retrieve
+    from shrewdy.rag import index_document, index_summary, retrieve
 
-    db_path = tmp_path / "jarvis.db"
-    index_document(db_path, "note.pdf", "Jarvis supports PyMuPDF PDF extraction.")
+    db_path = tmp_path / "shrewdy.db"
+    index_document(db_path, "note.pdf", "Shrewdy supports PyMuPDF PDF extraction.")
     index_summary(db_path, "Summary about sqlite-vec retrieval.", source="s1")
 
     results = retrieve(db_path, "PyMuPDF extraction", top_k=1)

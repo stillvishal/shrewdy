@@ -2,15 +2,15 @@ from datetime import datetime, timezone
 
 import pytest
 
-from jarvis import facts as facts_module
-from jarvis.facts import Fact, FactError, FactStore, format_facts
-from jarvis.storage import Database
+from shrewdy import facts as facts_module
+from shrewdy.facts import Fact, FactError, FactStore, format_facts
+from shrewdy.storage import Database
 
 NOW = datetime(2026, 12, 25, 15, 0, tzinfo=timezone.utc)
 
 
 def make_store(tmp_path, now=NOW):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
     return FactStore(db, clock=lambda: now)
 

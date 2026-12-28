@@ -2,25 +2,27 @@
 setlocal
 
 :: --- Branding knobs: rename the app/installer by editing these lines ---
-set "APP_NAME=Jarvis"
-set "OUTPUT_BASE_FILENAME=JarvisSetup"
-set "MY_APP_EXE_NAME=Jarvis.exe"
+set "APP_NAME=Shrewdy"
+set "OUTPUT_BASE_FILENAME=ShrewdySetup"
+set "MY_APP_EXE_NAME=Shrewdy.exe"
 title %APP_NAME% Build
 
 :: Work from the project root so relative spec and dist paths resolve.
 pushd "%~dp0.."
 
-:: Prefer the dedicated Windows environment, with existing fallbacks.
-set "JARVIS_PYTHON=%USERPROFILE%\.jarvis-venv-win\Scripts\python.exe"
-if not exist "%JARVIS_PYTHON%" set "JARVIS_PYTHON=.venv-win\Scripts\python.exe"
-if not exist "%JARVIS_PYTHON%" set "JARVIS_PYTHON=.venv\Scripts\python.exe"
-if not exist "%JARVIS_PYTHON%" set "JARVIS_PYTHON=python"
+:: Prefer the dedicated Windows environment, keeping the legacy
+:: .jarvis-venv-win path as a fallback for existing machines.
+set "SHREWDY_PYTHON=%USERPROFILE%\.shrewdy-venv-win\Scripts\python.exe"
+if not exist "%SHREWDY_PYTHON%" set "SHREWDY_PYTHON=%USERPROFILE%\.jarvis-venv-win\Scripts\python.exe"
+if not exist "%SHREWDY_PYTHON%" set "SHREWDY_PYTHON=.venv-win\Scripts\python.exe"
+if not exist "%SHREWDY_PYTHON%" set "SHREWDY_PYTHON=.venv\Scripts\python.exe"
+if not exist "%SHREWDY_PYTHON%" set "SHREWDY_PYTHON=python"
 
-:: Pass the app name to packaging\Jarvis.spec.
-set "JARVIS_APP_NAME=%APP_NAME%"
+:: Pass the app name to packaging\Shrewdy.spec.
+set "SHREWDY_APP_NAME=%APP_NAME%"
 
 echo Building %APP_NAME% with PyInstaller...
-"%JARVIS_PYTHON%" -m PyInstaller --noconfirm --clean packaging\Jarvis.spec
+"%SHREWDY_PYTHON%" -m PyInstaller --noconfirm --clean packaging\Shrewdy.spec
 if errorlevel 1 (
   echo Error: PyInstaller build failed. Install PyInstaller in the environment first.
   popd

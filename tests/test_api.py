@@ -5,11 +5,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from jarvis.api import server
-from jarvis.cli import TurnResult
-from jarvis.client import JarvisError
-from jarvis.services import JarvisServices
-from jarvis.storage import Database
+from shrewdy.api import server
+from shrewdy.cli import TurnResult
+from shrewdy.client import ShrewdyError
+from shrewdy.services import ShrewdyServices
+from shrewdy.storage import Database
 
 
 class TrackingLock:
@@ -121,7 +121,7 @@ def test_is_llama_reachable_checks_configured_health_endpoint(monkeypatch):
     assert server.is_llama_reachable("http://127.0.0.1:9931") is False
 
 
-def test_static_ui_is_served_from_jarvis_ui():
+def test_static_ui_is_served_from_shrewdy_ui():
     app = server.create_app(client=object(), services=object())
     with TestClient(app) as client:
         index = client.get("/")
@@ -130,7 +130,7 @@ def test_static_ui_is_served_from_jarvis_ui():
         background = client.get("/bg.jpg")
 
     assert index.status_code == 200
-    assert "JARVIS" in index.text
+    assert "SHREWDY" in index.text
     assert "styles.css" in index.text
     assert "app.js" in index.text
     assert styles.status_code == 200
@@ -454,10 +454,10 @@ def _assistant_tool_message(name, arguments, call_id):
 
 
 def test_chat_stream_chains_tools_and_reloads_saved_facts_each_new_chat(tmp_path):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
     fixed = datetime(2026, 12, 25, 15, 0, tzinfo=timezone.utc)
-    services = JarvisServices.from_database(db, clock=lambda: fixed)
+    services = ShrewdyServices.from_database(db, clock=lambda: fixed)
     chat_client = SequencedChatClient(
         [
             _assistant_tool_message(
@@ -542,10 +542,10 @@ def test_chat_stream_chains_tools_and_reloads_saved_facts_each_new_chat(tmp_path
 
 
 def test_chat_stream_bare_ampm_followup_executes_set_reminder(tmp_path):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
     fixed = datetime(2026, 12, 28, 0, 0, tzinfo=timezone.utc)
-    services = JarvisServices.from_database(db, clock=lambda: fixed)
+    services = ShrewdyServices.from_database(db, clock=lambda: fixed)
     chat_client = SequencedChatClient(
         [
             _assistant_tool_message(
@@ -827,7 +827,7 @@ def test_compute_turn_metrics_estimates_tokens_without_timings_or_usage():
 
 def test_chat_stream_reports_model_errors_as_done_event(monkeypatch):
     def failing_run_turn(*args, **kwargs):
-        raise JarvisError("server down")
+        raise ShrewdyError("server down")
 
     monkeypatch.setattr(server, "run_turn", failing_run_turn)
     app = server.create_app(client=object(), services=object(), history=[])
@@ -843,9 +843,9 @@ def test_chat_stream_reports_model_errors_as_done_event(monkeypatch):
 
 
 def test_reminders_endpoint_excludes_cancelled_reminders(tmp_path):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
-    services = JarvisServices.from_database(db)
+    services = ShrewdyServices.from_database(db)
     now = datetime.now(timezone.utc)
     pending = services.reminders.add("Call mom", now + timedelta(hours=1))
     cancelled = services.reminders.add("Cancel me", now + timedelta(hours=2))
@@ -868,10 +868,10 @@ def test_reminders_endpoint_excludes_cancelled_reminders(tmp_path):
 def test_reminders_endpoint_surfaces_overdue_and_completion_toggle_persists(
     tmp_path,
 ):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
     now = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
-    services = JarvisServices.from_database(db, clock=lambda: now)
+    services = ShrewdyServices.from_database(db, clock=lambda: now)
     fired = services.reminders.add("Already notified", now - timedelta(minutes=5))
     for claimed in services.reminders.claim_due(now):
         services.reminders.mark_fired(claimed.id, now)
@@ -977,9 +977,9 @@ def test_ui_reminders_drawer_renders_checkboxes_status_dots_and_completion(
 
 
 def test_create_app_lifespan_starts_and_stops_optional_reminder_poller(tmp_path):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
-    services = JarvisServices.from_database(db)
+    services = ShrewdyServices.from_database(db)
     events = []
 
     class FakePoller:
@@ -1315,10 +1315,10 @@ def test_chat_upload_attaches_text_pdf_and_ocr_image_context(tmp_path, monkeypat
 
 
 def test_chat_upload_preserves_chained_tool_events_and_updates_reminders(tmp_path):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
     fixed = datetime(2026, 12, 25, 15, 0, tzinfo=timezone.utc)
-    services = JarvisServices.from_database(db, clock=lambda: fixed)
+    services = ShrewdyServices.from_database(db, clock=lambda: fixed)
     chat_client = SequencedChatClient(
         [
             _assistant_tool_message(
@@ -1421,7 +1421,7 @@ def test_ocr_reader_does_not_download_missing_models(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_OCR_READER", None)
     monkeypatch.setenv("EASYOCR_MODULE_PATH", str(tmp_path))
     monkeypatch.delenv("MODULE_PATH", raising=False)
-    monkeypatch.delenv("JARVIS_DISABLE_OCR", raising=False)
+    monkeypatch.delenv("SHREWDY_DISABLE_OCR", raising=False)
 
     with pytest.raises(RuntimeError) as excinfo:
         server._get_ocr_reader()
@@ -1432,7 +1432,7 @@ def test_ocr_reader_does_not_download_missing_models(tmp_path, monkeypatch):
 def test_ocr_reader_can_be_disabled_by_environment(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_OCR_READER", None)
     monkeypatch.setenv("EASYOCR_MODULE_PATH", str(tmp_path))
-    monkeypatch.setenv("JARVIS_DISABLE_OCR", "1")
+    monkeypatch.setenv("SHREWDY_DISABLE_OCR", "1")
 
     with pytest.raises(RuntimeError) as excinfo:
         server._get_ocr_reader()
@@ -1549,9 +1549,9 @@ def test_settings_ui_exposes_appearance_and_avatar_controls():
 
 
 def _make_backend_services(tmp_path):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
-    return db, JarvisServices.from_database(db)
+    return db, ShrewdyServices.from_database(db)
 
 
 def test_health_reports_cloud_backend_without_probing_llama(tmp_path):
@@ -1593,7 +1593,7 @@ def test_health_reports_cloud_backend_without_probing_llama(tmp_path):
 def test_server_rebuilds_client_after_switching_backend_settings(tmp_path):
     _db, services = _make_backend_services(tmp_path)
     app = server.create_app(services=services, voice=None)
-    state = app.state.jarvis
+    state = app.state.shrewdy
 
     local_client, _ = state.ensure_ready()
     assert local_client.backend_mode == "local"

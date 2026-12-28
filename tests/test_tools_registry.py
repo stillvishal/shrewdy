@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from jarvis.tools import desktop, registry
-from jarvis.tools.desktop import ToolError
+from shrewdy.tools import desktop, registry
+from shrewdy.tools.desktop import ToolError
 
 
 def test_tool_definitions_expose_allowlists():

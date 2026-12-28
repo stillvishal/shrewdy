@@ -2,8 +2,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-import jarvis.reminders as reminders_module
-from jarvis.reminders import (
+import shrewdy.reminders as reminders_module
+from shrewdy.reminders import (
     NOTIFICATION_TITLE,
     ReminderClarificationRequired,
     ReminderError,
@@ -12,14 +12,14 @@ from jarvis.reminders import (
     normalize_reminder_message,
     parse_when,
 )
-from jarvis.storage import Database
+from shrewdy.storage import Database
 
 NOW = datetime(2026, 12, 25, 15, 0, tzinfo=timezone.utc)
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def make_store(tmp_path, now=NOW):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
     return ReminderStore(db, clock=lambda: now)
 

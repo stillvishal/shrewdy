@@ -1,16 +1,16 @@
-; Inno Setup script for the per-user Jarvis Windows installer.
+; Inno Setup script for the per-user Shrewdy Windows installer.
 ; Build the PyInstaller bundle first (scripts\build-windows.bat), then run:
 ;     iscc packaging\installer.iss
-; to produce dist\JarvisSetup.exe.
+; to produce dist\ShrewdySetup.exe.
 ;
 ; --- Branding knobs: rename the app/installer by editing these lines ---
-; Keep MyAppName/MyAppExeName in sync with APP_NAME in Jarvis.spec and
+; Keep MyAppName/MyAppExeName in sync with APP_NAME in Shrewdy.spec and
 ; scripts\build-windows.bat.
-#define MyAppName "Jarvis"
+#define MyAppName "Shrewdy"
 #define MyAppVersion "0.1.0"
-#define MyAppPublisher "Jarvis"
-#define OutputBaseFilename "JarvisSetup"
-#define MyAppExeName "Jarvis.exe"
+#define MyAppPublisher "Shrewdy"
+#define OutputBaseFilename "ShrewdySetup"
+#define MyAppExeName "Shrewdy.exe"
 
 [Setup]
 AppId={{7B7C5D7A-4E7B-4A8F-9D64-6D2A7C7C1A21}

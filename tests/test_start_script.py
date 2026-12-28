@@ -1,6 +1,6 @@
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "start-jarvis.bat"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "start-shrewdy.bat"
 
 
 def read_script() -> str:
@@ -20,33 +20,33 @@ def test_start_script_starts_llama_serve_with_rtx_4050_flags_and_thinking_capabl
     script = read_script()
 
     assert (
-        "llama serve -m %JARVIS_MODEL_PATH% "
+        "llama serve -m %SHREWDY_MODEL_PATH% "
         "--port 9931 --host 0.0.0.0 --jinja -ngl 99 -fa on -c 8192"
     ) in script
     assert "D:\\torrent" not in script
-    assert "if not defined JARVIS_MODEL_PATH" in script
-    assert "JARVIS_MODEL_PATH is not set" in script
+    assert "if not defined SHREWDY_MODEL_PATH" in script
+    assert "SHREWDY_MODEL_PATH is not set" in script
     assert "-WindowStyle Hidden" in script
     assert "--reasoning off" not in script
 
 
-def test_start_script_runs_jarvis_from_project_directory():
+def test_start_script_runs_shrewdy_from_project_directory():
     script = read_script()
 
     assert 'pushd "%~dp0.."' in script
     assert "popd" in script
     assert r".venv-win\Scripts\python.exe" in script
     assert r".venv\Scripts\python.exe" in script
-    assert "set \"JARVIS_PYTHON=python\"" in script
-    assert '"%JARVIS_PYTHON%" -m jarvis' in script
-    assert script.index('pushd "%~dp0.."') < script.index("-m jarvis")
-    assert script.index("-m jarvis") < script.index("popd")
+    assert "set \"SHREWDY_PYTHON=python\"" in script
+    assert '"%SHREWDY_PYTHON%" -m shrewdy' in script
+    assert script.index('pushd "%~dp0.."') < script.index("-m shrewdy")
+    assert script.index("-m shrewdy") < script.index("popd")
 
 
-def test_start_script_waits_and_stops_llama_service_after_jarvis_exits():
+def test_start_script_waits_and_stops_llama_service_after_shrewdy_exits():
     script = read_script()
     wait_index = script.index("timeout /t 8 /nobreak >nul")
-    python_index = script.index("-m jarvis")
+    python_index = script.index("-m shrewdy")
     stop_index = script.index("llama service stop")
 
     assert wait_index < python_index < stop_index
@@ -56,17 +56,22 @@ def test_start_script_prefers_dedicated_voice_env_and_launches_unified_mode():
     script = read_script()
 
     assert (
-        r'set "JARVIS_PYTHON=%USERPROFILE%\.jarvis-venv-win\Scripts\python.exe"'
+        r'set "SHREWDY_PYTHON=%USERPROFILE%\.shrewdy-venv-win\Scripts\python.exe"'
         in script
     )
     assert r"C:\Users\Vishal" not in script
-    assert r"%USERPROFILE%\.jarvis-venv-win" in script
-    assert '"%JARVIS_PYTHON%" -m jarvis --voice --stt-model small.en' in script
-    dedicated = script.index(r"%USERPROFILE%\.jarvis-venv-win")
-    run_line = script.index("-m jarvis --voice --stt-model small.en")
+    assert r"%USERPROFILE%\.shrewdy-venv-win" in script
+    assert (
+        r'if not exist "%SHREWDY_PYTHON%" set '
+        r'"SHREWDY_PYTHON=%USERPROFILE%\.jarvis-venv-win\Scripts\python.exe"'
+        in script
+    )
+    assert '"%SHREWDY_PYTHON%" -m shrewdy --voice --stt-model small.en' in script
+    dedicated = script.index(r"%USERPROFILE%\.shrewdy-venv-win")
+    run_line = script.index("-m shrewdy --voice --stt-model small.en")
     assert dedicated < run_line
-    assert "start-jarvis-voice.bat" not in script
-    assert not (SCRIPT.parent / "start-jarvis-voice.bat").exists()
+    assert "start-shrewdy-voice.bat" not in script
+    assert not (SCRIPT.parent / "start-shrewdy-voice.bat").exists()
 
 
 def test_start_script_checks_llama_health_before_starting_server():

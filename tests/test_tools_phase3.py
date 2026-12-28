@@ -1,17 +1,17 @@
 import json
 from datetime import datetime, timezone
 
-from jarvis.services import JarvisServices
-from jarvis.storage import Database
-from jarvis.tools import registry
+from shrewdy.services import ShrewdyServices
+from shrewdy.storage import Database
+from shrewdy.tools import registry
 
 NOW = datetime(2026, 12, 25, 15, 0, tzinfo=timezone.utc)
 
 
 def make_services(tmp_path):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
-    return JarvisServices.from_database(db, clock=lambda: NOW)
+    return ShrewdyServices.from_database(db, clock=lambda: NOW)
 
 
 def payload(outcome):
@@ -168,10 +168,10 @@ def test_reminder_tools_require_services_context():
 def test_set_reminder_resolves_weekday_and_returns_structured_ampm_clarification(
     tmp_path,
 ):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
     monday = datetime(2026, 12, 28, 10, 0, tzinfo=timezone.utc)
-    services = JarvisServices.from_database(db, clock=lambda: monday)
+    services = ShrewdyServices.from_database(db, clock=lambda: monday)
 
     scheduled = registry.execute_tool(
         "set_reminder",
@@ -212,10 +212,10 @@ def test_set_reminder_resolves_weekday_and_returns_structured_ampm_clarification
 
 
 def test_set_reminder_accepts_short_weekday_alias_immediately(tmp_path):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
     monday = datetime(2026, 12, 28, 18, 42, tzinfo=timezone.utc)
-    services = JarvisServices.from_database(db, clock=lambda: monday)
+    services = ShrewdyServices.from_database(db, clock=lambda: monday)
 
     outcome = registry.execute_tool(
         "set_reminder",

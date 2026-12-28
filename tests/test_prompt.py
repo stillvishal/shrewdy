@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from jarvis.prompt import (
+from shrewdy.prompt import (
     CONCEPT_QUERY_RULE,
     MULTI_STEP_TOOL_RULE,
     PERSONA,
@@ -17,7 +17,7 @@ def test_build_system_prompt_includes_persona_and_formatted_time():
     prompt = build_system_prompt(now)
 
     assert PERSONA in prompt
-    assert "Jarvis" in prompt
+    assert "Shrewdy" in prompt
     assert "Friday, 25 December 2026, 15:45" in prompt
     assert prompt.endswith(".")
 
@@ -30,7 +30,7 @@ def test_build_system_prompt_uses_current_time_when_omitted(monkeypatch):
         def now(cls, tz=None):
             return fixed
 
-    monkeypatch.setattr("jarvis.prompt.datetime", FixedDatetime)
+    monkeypatch.setattr("shrewdy.prompt.datetime", FixedDatetime)
 
     assert "Friday, 02 January 2026, 09:05" in build_system_prompt()
 

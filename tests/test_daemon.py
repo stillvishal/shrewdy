@@ -2,9 +2,9 @@ from datetime import datetime, timezone
 
 import pytest
 
-from jarvis import daemon
-from jarvis.reminders import ReminderStore
-from jarvis.storage import Database
+from shrewdy import daemon
+from shrewdy.reminders import ReminderStore
+from shrewdy.storage import Database
 
 NOW = datetime(2026, 12, 25, 15, 0, tzinfo=timezone.utc)
 
@@ -35,7 +35,7 @@ class FakeScheduler:
 
 
 def make_database(tmp_path):
-    db = Database(tmp_path / "jarvis.db")
+    db = Database(tmp_path / "shrewdy.db")
     db.initialize()
     return db
 
@@ -58,7 +58,7 @@ def test_reminder_daemon_runs_once_immediately_and_schedules_interval(tmp_path):
 
     reminder_daemon.start()
 
-    assert notifier.calls == [("Jarvis reminder", "Stretch")]
+    assert notifier.calls == [("Shrewdy reminder", "Stretch")]
     assert store.get(reminder.id).status == "fired"
     assert scheduler.started is True
     function, kwargs = scheduler.jobs[0]
@@ -147,7 +147,7 @@ def test_daemon_main_once_delivers_due_reminder(tmp_path, monkeypatch, capsys):
 
     assert code == 0
     assert "Delivered 1 reminder(s)." in capsys.readouterr().out
-    assert notifier.calls == [("Jarvis reminder", "Stretch")]
+    assert notifier.calls == [("Shrewdy reminder", "Stretch")]
     store = ReminderStore(db, clock=lambda: NOW)
     assert store.get(reminder.id).status == "fired"
 
@@ -157,7 +157,7 @@ def test_daemon_main_once_with_nothing_due(tmp_path, monkeypatch, capsys):
 
     code = daemon.main(
         ["--once"],
-        db_path=tmp_path / "jarvis.db",
+        db_path=tmp_path / "shrewdy.db",
         notifier=RecordingNotifier(),
         clock=lambda: NOW,
     )
@@ -178,7 +178,7 @@ def test_daemon_main_wires_poll_seconds_and_serve_loop(tmp_path, monkeypatch):
 
     code = daemon.main(
         ["--poll-seconds", "7.5"],
-        db_path=tmp_path / "jarvis.db",
+        db_path=tmp_path / "shrewdy.db",
         notifier=RecordingNotifier(),
         clock=lambda: NOW,
         scheduler_factory=FakeScheduler,
@@ -196,7 +196,7 @@ def test_daemon_main_reports_database_error(tmp_path, capsys):
     code = daemon.main(["--once"], db_path=bad_path, notifier=RecordingNotifier())
 
     assert code == 1
-    assert "Could not open Jarvis database" in capsys.readouterr().err
+    assert "Could not open Shrewdy database" in capsys.readouterr().err
 
 
 def test_install_and_uninstall_startup_launcher(tmp_path):
@@ -213,7 +213,7 @@ def test_install_and_uninstall_startup_launcher(tmp_path):
     assert path == startup / daemon.STARTUP_FILENAME
     content = path.read_bytes().decode("utf-8")
     assert content.startswith("@echo off\r\n")
-    assert f'start "" "{pythonw}" -m jarvis.daemon\r\n' in content
+    assert f'start "" "{pythonw}" -m shrewdy.daemon\r\n' in content
 
     assert daemon.startup_launcher_path(startup) == path
     assert daemon.uninstall_startup_launcher(startup_dir=startup) is True
@@ -230,7 +230,7 @@ def test_install_startup_falls_back_when_pythonw_missing(tmp_path):
         python_executable=executable, startup_dir=startup
     )
 
-    assert f'"{executable}" -m jarvis.daemon' in path.read_text(encoding="utf-8")
+    assert f'"{executable}" -m shrewdy.daemon' in path.read_text(encoding="utf-8")
 
 
 def test_startup_directory_uses_appdata_on_windows(monkeypatch, tmp_path):
